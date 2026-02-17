@@ -79,7 +79,7 @@ build_signposting_headers(ShareId, ShareData, Req) ->
     LinkParts = lists:flatten([
         build_cite_as_link(ShareData),
         build_type_links(),
-        build_describedby_links(ShareId, Req)
+        build_describedby_links(ShareId, ShareData, Req)
     ]),
     
     % Join all parts with ", " separator
@@ -134,11 +134,12 @@ build_type_links() ->
 %% @private
 %% @doc
 %% Builds describedby links pointing to metadata endpoints.
-%% Points to DataCite XML metadata for machine-readable description.
+%% Points to metadata in the specific format used by the handle.
+%% Both direct XML endpoint and OAI-PMH endpoint use the same metadata format.
 %% @end
 %%--------------------------------------------------------------------
--spec build_describedby_links(od_share:id(), cowboy_req:req()) -> [binary()].
-build_describedby_links(ShareId, Req) ->
+-spec build_describedby_links(od_share:id(), map(), cowboy_req:req()) -> [binary()].
+build_describedby_links(ShareId, ShareData, Req) ->
     % Get the base URL for metadata endpoint
     Scheme = cowboy_req:scheme(Req),
     Host = cowboy_req:host(Req),
@@ -151,8 +152,57 @@ build_describedby_links(ShareId, Req) ->
         _ -> <<Scheme/binary, "://", Host/binary, ":", (integer_to_binary(Port))/binary>>
     end,
     
-    MetadataUrl = <<BaseUrl/binary, "/share/", ShareId/binary, "/metadata/datacite">>,
+    % Get handle info to determine metadata schema
+    case maps:get(<<"handleId">>, ShareData, undefined) of
+        undefined ->
+            % No handle - return only basic DataCite XML metadata endpoint
+            MetadataUrl = <<BaseUrl/binary, "/share/", ShareId/binary, "/metadata/datacite">>,
+            [<<"<", MetadataUrl/binary, ">; rel=\"describedby\"; type=\"application/xml\"">>];
+        
+        HandleId ->
+            % Handle exists - get its metadata schema and build appropriate links
+            case handle_logic:get_public_data(?ROOT, HandleId) of
+                {ok, HandleData} ->
+                    MetadataSchema = maps:get(<<"metadataSchema">>, HandleData, <<"oai_dc">>),
+                    build_describedby_links_for_schema(BaseUrl, ShareId, HandleId, Host, MetadataSchema);
+                _ ->
+                    % Fallback if handle data unavailable
+                    MetadataUrl = <<BaseUrl/binary, "/share/", ShareId/binary, "/metadata/datacite">>,
+                    [<<"<", MetadataUrl/binary, ">; rel=\"describedby\"; type=\"application/xml\"">>]
+            end
+    end.
+
+%%--------------------------------------------------------------------
+%% @private
+%% @doc
+%% Builds describedby links for a specific metadata schema.
+%% Creates both direct XML endpoint and OAI-PMH endpoint for the same format.
+%% @end
+%%--------------------------------------------------------------------
+-spec build_describedby_links_for_schema(binary(), od_share:id(), od_handle:id(), binary(), binary()) -> [binary()].
+build_describedby_links_for_schema(BaseUrl, ShareId, HandleId, Domain, MetadataSchema) ->
+    % Map metadata schema to URL path component
+    % Metadata schemas: oai_dc, edm, oai_datacite, datacite
+    MetadataPath = case MetadataSchema of
+        <<"oai_dc">> -> <<"dc">>;           % Dublin Core
+        <<"edm">> -> <<"edm">>;             % Europeana Data Model  
+        <<"oai_datacite">> -> <<"datacite">>; % DataCite in OAI format
+        <<"datacite">> -> <<"datacite">>;   % DataCite
+        _ -> <<"datacite">>                  % Default fallback
+    end,
+    
+    % Build OAI identifier: oai:<domain>:<handleId>
+    OaiIdentifier = <<"oai:", Domain/binary, ":", HandleId/binary>>,
+    EncodedIdentifier = http_utils:url_encode(OaiIdentifier),
+    
+    % Build OAI-PMH GetRecord URL for this specific metadata format
+    OaiPmhUrl = <<BaseUrl/binary, "/oai_pmh?verb=GetRecord&identifier=", 
+                  EncodedIdentifier/binary, "&metadataPrefix=", MetadataSchema/binary>>,
+    
+    % Build direct metadata XML endpoint URL with proper format
+    MetadataUrl = <<BaseUrl/binary, "/share/", ShareId/binary, "/metadata/", MetadataPath/binary>>,
     
     [
-        <<"<", MetadataUrl/binary, ">; rel=\"describedby\"; type=\"application/xml\"">>
+        <<"<", MetadataUrl/binary, ">; rel=\"describedby\"; type=\"application/xml\"">>,
+        <<"<", OaiPmhUrl/binary, ">; rel=\"describedby\"; type=\"application/xml\"">>
     ].
