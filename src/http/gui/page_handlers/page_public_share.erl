@@ -70,15 +70,16 @@ handle(<<"HEAD">>, Req) ->
 %% @private
 %% @doc
 %% Builds FAIR Signposting headers according to the specification.
-%% Implements mandatory relations: cite-as, type
+%% Implements mandatory relations: cite-as, type, describedby
 %% @end
 %%--------------------------------------------------------------------
 -spec build_signposting_headers(od_share:id(), map(), cowboy_req:req()) -> #{binary() => binary()}.
-build_signposting_headers(_ShareId, ShareData, _Req) ->
+build_signposting_headers(ShareId, ShareData, Req) ->
     % Build all Link header parts
     LinkParts = lists:flatten([
         build_cite_as_link(ShareData),
-        build_type_links()
+        build_type_links(),
+        build_describedby_links(ShareId, Req)
     ]),
     
     % Join all parts with ", " separator
@@ -127,4 +128,31 @@ build_type_links() ->
     [
         <<"<https://schema.org/Dataset>; rel=\"type\"">>,
         <<"<https://schema.org/AboutPage>; rel=\"type\"">>
+    ].
+
+%%--------------------------------------------------------------------
+%% @private
+%% @doc
+%% Builds describedby links pointing to metadata endpoints.
+%% Points to DataCite XML metadata for machine-readable description.
+%% @end
+%%--------------------------------------------------------------------
+-spec build_describedby_links(od_share:id(), cowboy_req:req()) -> [binary()].
+build_describedby_links(ShareId, Req) ->
+    % Get the base URL for metadata endpoint
+    Scheme = cowboy_req:scheme(Req),
+    Host = cowboy_req:host(Req),
+    Port = cowboy_req:port(Req),
+    
+    % Build base URL
+    BaseUrl = case {Scheme, Port} of
+        {<<"https">>, 443} -> <<"https://", Host/binary>>;
+        {<<"http">>, 80} -> <<"http://", Host/binary>>;
+        _ -> <<Scheme/binary, "://", Host/binary, ":", (integer_to_binary(Port))/binary>>
+    end,
+    
+    MetadataUrl = <<BaseUrl/binary, "/share/", ShareId/binary, "/metadata/datacite">>,
+    
+    [
+        <<"<", MetadataUrl/binary, ">; rel=\"describedby\"; type=\"application/xml\"">>
     ].

@@ -140,6 +140,8 @@ gui_config() ->
         {?GUI_PREAUTHORIZE_PATH, [<<"POST">>], page_gui_preauthorize},
         {?CONFIGURATION_PATH, [<<"GET">>], page_configuration},
         {?PUBLIC_SHARE_COWBOY_ROUTE, [<<"GET">>, <<"HEAD">>], page_public_share},
+        {?SHARE_METADATA_COWBOY_ROUTE, [<<"GET">>, <<"HEAD">>], page_share_metadata},
+        {?SHARE_METADATA_DATACITE_COWBOY_ROUTE, [<<"GET">>, <<"HEAD">>], page_share_metadata},
         {?LOGIN_PATH, [<<"POST">>], page_basic_auth_login},
         {?LOGOUT_PATH, [<<"POST">>], page_logout},
         {?OIDC_CONSUME_PATH_DEPRECATED, [<<"GET">>], page_consume_login},

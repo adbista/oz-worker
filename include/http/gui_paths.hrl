@@ -31,6 +31,12 @@
 % path to the publicly available endpoint for fetching public share info
 -define(PUBLIC_SHARE_REST_PATH(ShareId), <<"/shares/", ShareId/binary, "/public">>).
 
+% Endpoint for share metadata XML (DataCite, Dublin Core, etc.)
+-define(SHARE_METADATA_COWBOY_ROUTE, "/share/:share_id/metadata").
+-define(SHARE_METADATA_DATACITE_COWBOY_ROUTE, "/share/:share_id/metadata/datacite").
+-define(SHARE_METADATA_URN(ShareId), <<"/share/", ShareId/binary, "/metadata">>).
+-define(SHARE_METADATA_DATACITE_URN(ShareId), <<"/share/", ShareId/binary, "/metadata/datacite">>).
+
 % Endpoint serving custom, user defined static files
 -define(CUSTOM_STATIC_GUI_PATH, "/custom/[...]").
 
