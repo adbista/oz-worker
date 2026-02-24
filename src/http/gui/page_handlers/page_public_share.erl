@@ -191,6 +191,12 @@ build_describedby_links_for_schema(BaseUrl, ShareId, HandleId, Domain, MetadataS
         _ -> <<"datacite">>                  % Default fallback
     end,
     
+    % Determine MIME type based on schema
+    MimeType = case MetadataSchema of
+        <<"edm">> -> <<"application/rdf+xml">>;
+        _ -> <<"application/xml">>
+    end,
+    
     % Build OAI identifier: oai:<domain>:<handleId>
     OaiIdentifier = <<"oai:", Domain/binary, ":", HandleId/binary>>,
     EncodedIdentifier = http_utils:url_encode(OaiIdentifier),
@@ -203,6 +209,6 @@ build_describedby_links_for_schema(BaseUrl, ShareId, HandleId, Domain, MetadataS
     MetadataUrl = <<BaseUrl/binary, "/share/", ShareId/binary, "/metadata/", MetadataPath/binary>>,
     
     [
-        <<"<", MetadataUrl/binary, ">; rel=\"describedby\"; type=\"application/xml\"">>,
-        <<"<", OaiPmhUrl/binary, ">; rel=\"describedby\"; type=\"application/xml\"">>
+        <<"<", MetadataUrl/binary, ">; rel=\"describedby\"; type=\"", MimeType/binary, "\"">>,
+        <<"<", OaiPmhUrl/binary, ">; rel=\"describedby\"; type=\"", MimeType/binary, "\"">>
     ].

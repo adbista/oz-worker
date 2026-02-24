@@ -40,18 +40,27 @@
 -spec handle(gui:method(), cowboy_req:req()) -> cowboy_req:req().
 handle(<<"GET">>, Req) ->
     ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
-    MetadataFormat = cowboy_req:binding(metadata_format, Req, <<"datacite">>),
+    % Extract format from path binding: datacite, dc, edm
+    MetadataFormat = cowboy_req:binding(metadata_format, Req),
+    
+    % DEBUG: Log what format was extracted from URL
+    ?debug("Share metadata request: ShareId=~p, MetadataFormat=~p", [ShareId, MetadataFormat]),
+    
     try
         case get_share_metadata_xml(ShareId, MetadataFormat) of
-            {ok, XmlContent} ->
+            {ok, XmlContent, ContentType} ->
                 cowboy_req:reply(?HTTP_200_OK, #{
-                    ?HDR_CONTENT_TYPE => <<"application/xml; charset=utf-8">>,
+                    ?HDR_CONTENT_TYPE => ContentType,
                     <<"cache-control">> => <<"public, max-age=3600">>
                 }, XmlContent, Req);
             {error, not_found} ->
                 cowboy_req:reply(?HTTP_404_NOT_FOUND, #{
                     ?HDR_CONTENT_TYPE => <<"text/plain">>
                 }, <<"Metadata not found for this share">>, Req);
+            {error, format_mismatch} ->
+                cowboy_req:reply(?HTTP_404_NOT_FOUND, #{
+                    ?HDR_CONTENT_TYPE => <<"text/plain">>
+                }, <<"This share does not have metadata in the requested format">>, Req);
             {error, _Reason} ->
                 cowboy_req:reply(?HTTP_500_INTERNAL_SERVER_ERROR, #{
                     ?HDR_CONTENT_TYPE => <<"text/plain">>
@@ -76,19 +85,19 @@ handle(<<"HEAD">>, Req) ->
 %% @private
 %% @doc
 %% Retrieves metadata XML from share's handle.
-%% Returns error if share has no handle.
+%% Verifies that handle has metadata in the requested format.
 %% @end
 %%--------------------------------------------------------------------
 -spec get_share_metadata_xml(od_share:id(), binary()) -> 
-    {ok, binary()} | {error, term()}.
-get_share_metadata_xml(ShareId, _MetadataFormat) ->
+    {ok, binary(), binary()} | {error, term()}.
+get_share_metadata_xml(ShareId, RequestedFormat) ->
     case share_logic:get_public_data(?ROOT, ShareId) of
         {ok, ShareData} ->
             case maps:get(<<"handleId">>, ShareData, undefined) of
                 undefined ->
                     {error, not_found};
                 HandleId ->
-                    get_handle_metadata(HandleId)
+                    get_handle_metadata(HandleId, RequestedFormat)
             end;
         {error, _} = Error ->
             Error
@@ -98,18 +107,51 @@ get_share_metadata_xml(ShareId, _MetadataFormat) ->
 %% @private
 %% @doc
 %% Retrieves XML metadata from handle.
+%% Checks if handle's metadata schema matches requested format.
 %% @end
 %%--------------------------------------------------------------------
--spec get_handle_metadata(od_handle:id()) -> 
-    {ok, binary()} | {error, term()}.
-get_handle_metadata(HandleId) ->
+-spec get_handle_metadata(od_handle:id(), binary()) -> 
+    {ok, binary(), binary()} | {error, term()}.
+get_handle_metadata(HandleId, RequestedFormat) ->
     case handle_logic:get_public_data(?ROOT, HandleId) of
         {ok, HandleData} ->
-            case maps:get(<<"metadata">>, HandleData, undefined) of
-                undefined -> 
-                    {error, not_found};
-                RawMetadata ->
-                    {ok, RawMetadata}
+            MetadataSchema = maps:get(<<"metadataSchema">>, HandleData, <<"datacite">>),
+            
+            % DEBUG: Log what we're comparing
+            ?debug("Metadata format check: Requested=~p, Schema=~p", [RequestedFormat, MetadataSchema]),
+            
+            % Check if requested format matches handle's metadata schema
+            FormatMatches = case {RequestedFormat, MetadataSchema} of
+                % Dublin Core
+                {<<"dc">>, <<"oai_dc">>} -> true;
+                % EDM
+                {<<"edm">>, <<"edm">>} -> true;
+                % DataCite - accept both datacite and oai_datacite schemas
+                {<<"datacite">>, <<"datacite">>} -> true;
+                {<<"datacite">>, <<"oai_datacite">>} -> true;
+                % OpenAIRE
+                {<<"openaire">>, <<"oai_openaire">>} -> true;
+                % Fallback - if schemas match exactly
+                {Format, Format} -> true;
+                % Otherwise no match
+                _ -> false
+            end,
+            
+            ?debug("Format match result: ~p", [FormatMatches]),
+            
+            case FormatMatches of
+                false ->
+                    ?error("Format mismatch: requested ~p but handle has ~p", [RequestedFormat, MetadataSchema]),
+                    {error, format_mismatch};
+                true ->
+                    case maps:get(<<"metadata">>, HandleData, undefined) of
+                        undefined -> 
+                            {error, not_found};
+                        RawMetadata ->
+                            % Use application/xml for all formats so browsers display inline
+                            ContentType = <<"application/xml; charset=utf-8">>,
+                            {ok, RawMetadata, ContentType}
+                    end
             end;
         {error, _} = Error ->
             Error
