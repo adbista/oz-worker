@@ -7,8 +7,22 @@
 %%%-------------------------------------------------------------------
 %%% @doc
 %%% This module implements dynamic_page_behaviour and is called
-%%% when public share path is visited.
-%%% Implements FAIR Signposting for machine-actionable landing pages.
+%%% when a public share URL (/share/:share_id) is visited.
+%%%
+%%% Returns HTTP 200 with:
+%%%   - "Link" header carrying FAIR Signposting relations
+%%%     (see share_signposting_api for the full specification)
+%%%   - HTML body that immediately redirects the browser to the GUI
+%%%     share page via window.location.replace() (no history entry)
+%%%
+%%% Rationale for HTTP 200 instead of HTTP 303:
+%%%   FAIR assessment tools (e.g. F-UJI) require HTTP 200 on the
+%%%   canonical landing page URL.  A 303 redirect would move the
+%%%   Signposting Link headers to the redirect target, breaking the
+%%%   signposting chain required by the FAIR Signposting spec and
+%%%   RFC 9264 (Linkset).  window.location.replace() gives identical
+%%%   UX to a 303 redirect while keeping the 200 status and Link
+%%%   headers anchored to the canonical share URL.
 %%% @end
 %%%-------------------------------------------------------------------
 -module(page_public_share).
@@ -31,36 +45,37 @@
 %%--------------------------------------------------------------------
 %% @doc
 %% {@link dynamic_page_behaviour} callback handle/2.
-%% Handles GET and HEAD requests for public share landing pages.
-%% Adds FAIR Signposting headers for machine discoverability.
+%%
+%% GET  – returns HTTP 200 with FAIR Signposting Link header and an
+%%         HTML body that redirects the browser to the GUI share page.
+%% HEAD – returns HTTP 200 with the same headers, no body.
 %% @end
 %%--------------------------------------------------------------------
 -spec handle(gui:method(), cowboy_req:req()) -> cowboy_req:req().
 handle(<<"GET">>, Req) ->
     ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
     try
-        % Get share details to construct signposting headers
-        SignpostingHeaders = case share_logic:get_public_data(?ROOT, ShareId) of
-            {ok, ShareData} ->
-                build_signposting_headers(ShareId, ShareData, Req);
-            {error, _} ->
-                #{}
-        end,
-        
-        Uri = oz_worker:get_uri(gui_static:oz_worker_gui_path(?PUBLIC_SHARE_GUI_PATH(ShareId))),
-        
-        % Merge signposting headers with location header
-        Headers = maps:merge(SignpostingHeaders, #{?HDR_LOCATION => Uri}),
-        
-        cowboy_req:reply(?HTTP_303_SEE_OTHER, Headers, Req)
+        {LinkHeaders, GuiUrl, LinksetUrl, JsonLd} = build_response_info(ShareId, Req),
+        HtmlBody = share_landing_page:build(GuiUrl, LinksetUrl, JsonLd),
+        Headers  = maps:put(?HDR_CONTENT_TYPE, <<"text/html; charset=utf-8">>, LinkHeaders),
+        cowboy_req:reply(?HTTP_200_OK, Headers, HtmlBody, Req)
     catch Class:Reason:Stacktrace ->
-        ?debug_exception("Error while redirecting to public share", Class, Reason, Stacktrace),
+        ?debug_exception("Error while serving public share landing page",
+                         Class, Reason, Stacktrace),
         cowboy_req:reply(?HTTP_400_BAD_REQUEST, Req)
     end;
 
 handle(<<"HEAD">>, Req) ->
-    handle(<<"GET">>, Req).
-
+    ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
+    try
+        {LinkHeaders, _GuiUrl, _LinksetUrl, _JsonLd} = build_response_info(ShareId, Req),
+        Headers = maps:put(?HDR_CONTENT_TYPE, <<"text/html; charset=utf-8">>, LinkHeaders),
+        cowboy_req:reply(?HTTP_200_OK, Headers, Req)
+    catch Class:Reason:Stacktrace ->
+        ?debug_exception("Error while serving public share HEAD request",
+                         Class, Reason, Stacktrace),
+        cowboy_req:reply(?HTTP_400_BAD_REQUEST, Req)
+    end.
 
 %%%===================================================================
 %%% Internal functions
@@ -69,146 +84,65 @@ handle(<<"HEAD">>, Req) ->
 %%--------------------------------------------------------------------
 %% @private
 %% @doc
-%% Builds FAIR Signposting headers according to the specification.
-%% Implements mandatory relations: cite-as, type, describedby
+%% Resolves the Signposting Link header map and the GUI redirect URL
+%% for a given share.
+%%
+%% On share-lookup failure the Link header map is empty and the URL
+%% points to the bare GUI share path (best-effort, share may not exist).
 %% @end
 %%--------------------------------------------------------------------
--spec build_signposting_headers(od_share:id(), map(), cowboy_req:req()) -> #{binary() => binary()}.
-build_signposting_headers(ShareId, ShareData, Req) ->
-    % Build all Link header parts
-    LinkParts = lists:flatten([
-        build_cite_as_link(ShareData),
-        build_type_links(),
-        build_describedby_links(ShareId, ShareData, Req)
-    ]),
-    
-    % Join all parts with ", " separator
-    case LinkParts of
-        [] -> 
-            #{};
-        _ ->
-            LinkHeader = iolist_to_binary(lists:join(<<", ">>, LinkParts)),
-            #{<<"link">> => LinkHeader}
+-spec build_response_info(od_share:id(), cowboy_req:req()) ->
+    {LinkHeaders :: #{binary() => binary()}, GuiUrl :: binary(),
+     LinksetUrl :: binary(), JsonLd :: binary() | undefined}.
+build_response_info(ShareId, Req) ->
+    LinkHeaders = share_signposting_api:build_landing_link_header(ShareId, Req),
+    LinksetUrl  = share_signposting_api:build_linkset_url(ShareId, Req),
+    case share_logic:get_public_data(?ROOT, ShareId) of
+        {ok, ShareData} ->
+            MetadataFormat = get_metadata_format(ShareData),
+            GuiUrl         = build_gui_url(ShareId, MetadataFormat),
+            JsonLd         = share_signposting_api:build_jsonld(ShareId, ShareData, Req),
+            {LinkHeaders, GuiUrl, LinksetUrl, JsonLd};
+        {error, _} ->
+            {#{}, build_gui_url(ShareId, undefined), LinksetUrl, undefined}
     end.
 
 %%--------------------------------------------------------------------
 %% @private
 %% @doc
-%% Builds cite-as link pointing to the persistent identifier (PID/DOI).
-%% This creates the confirmable loop: PID -> landing page -> cite-as: PID
+%% Builds the absolute GUI URL for the share page, appending the
+%% metadata format query parameter when the share has a typed handle.
 %% @end
 %%--------------------------------------------------------------------
--spec build_cite_as_link(map()) -> [binary()].
-build_cite_as_link(ShareData) ->
+-spec build_gui_url(od_share:id(), binary() | undefined) -> binary().
+build_gui_url(ShareId, undefined) ->
+    oz_worker:get_uri(gui_static:oz_worker_gui_path(?PUBLIC_SHARE_GUI_PATH(ShareId)));
+build_gui_url(ShareId, MetadataFormat) ->
+    Base    = ?PUBLIC_SHARE_GUI_PATH(ShareId),
+    GuiPath = <<Base/binary, "?metadata=", MetadataFormat/binary>>,
+    oz_worker:get_uri(gui_static:oz_worker_gui_path(GuiPath)).
+
+%%--------------------------------------------------------------------
+%% @private
+%% @doc
+%% Resolves the URL-friendly metadata format for a share by inspecting
+%% the associated handle's OAI-PMH metadata schema.
+%% Returns undefined when the share has no handle or the schema is unknown.
+%% @end
+%%--------------------------------------------------------------------
+-spec get_metadata_format(map()) -> binary() | undefined.
+get_metadata_format(ShareData) ->
     case maps:get(<<"handleId">>, ShareData, undefined) of
         undefined ->
-            [];
+            undefined;
         HandleId ->
-            % Get the public handle (DOI/PID) for this share
             case handle_logic:get_public_data(?ROOT, HandleId) of
                 {ok, HandleData} ->
-                    case maps:get(<<"publicHandle">>, HandleData, undefined) of
-                        undefined -> [];
-                        PublicHandle -> [<<"<", PublicHandle/binary, ">; rel=\"cite-as\"">>]
+                    case maps:get(<<"metadataSchema">>, HandleData, undefined) of
+                        undefined -> undefined;
+                        Schema    -> share_signposting_api:metadata_format_to_path(Schema)
                     end;
                 _ ->
-                    []
+                    undefined
             end
     end.
-
-%%--------------------------------------------------------------------
-%% @private
-%% @doc
-%% Builds type links for resource typing using Schema.org URIs.
-%% Dual-typing strategy: Dataset (content) + AboutPage (landing page nature).
-%% @end
-%%--------------------------------------------------------------------
--spec build_type_links() -> [binary()].
-build_type_links() ->
-    [
-        <<"<https://schema.org/Dataset>; rel=\"type\"">>,
-        <<"<https://schema.org/AboutPage>; rel=\"type\"">>
-    ].
-
-%%--------------------------------------------------------------------
-%% @private
-%% @doc
-%% Builds describedby links pointing to metadata endpoints.
-%% Points to metadata in the specific format used by the handle.
-%% Both direct XML endpoint and OAI-PMH endpoint use the same metadata format.
-%% @end
-%%--------------------------------------------------------------------
--spec build_describedby_links(od_share:id(), map(), cowboy_req:req()) -> [binary()].
-build_describedby_links(ShareId, ShareData, Req) ->
-    % Get the base URL for metadata endpoint
-    Scheme = cowboy_req:scheme(Req),
-    Host = cowboy_req:host(Req),
-    Port = cowboy_req:port(Req),
-    
-    % Build base URL
-    BaseUrl = case {Scheme, Port} of
-        {<<"https">>, 443} -> <<"https://", Host/binary>>;
-        {<<"http">>, 80} -> <<"http://", Host/binary>>;
-        _ -> <<Scheme/binary, "://", Host/binary, ":", (integer_to_binary(Port))/binary>>
-    end,
-    
-    % Get handle info to determine metadata schema
-    case maps:get(<<"handleId">>, ShareData, undefined) of
-        undefined ->
-            % No handle - return only basic DataCite XML metadata endpoint
-            MetadataUrl = <<BaseUrl/binary, "/share/", ShareId/binary, "/metadata/datacite">>,
-            [<<"<", MetadataUrl/binary, ">; rel=\"describedby\"; type=\"application/xml\"">>];
-        
-        HandleId ->
-            % Handle exists - get its metadata schema and build appropriate links
-            case handle_logic:get_public_data(?ROOT, HandleId) of
-                {ok, HandleData} ->
-                    MetadataSchema = maps:get(<<"metadataSchema">>, HandleData, <<"oai_dc">>),
-                    build_describedby_links_for_schema(BaseUrl, ShareId, HandleId, Host, MetadataSchema);
-                _ ->
-                    % Fallback if handle data unavailable
-                    MetadataUrl = <<BaseUrl/binary, "/share/", ShareId/binary, "/metadata/datacite">>,
-                    [<<"<", MetadataUrl/binary, ">; rel=\"describedby\"; type=\"application/xml\"">>]
-            end
-    end.
-
-%%--------------------------------------------------------------------
-%% @private
-%% @doc
-%% Builds describedby links for a specific metadata schema.
-%% Creates both direct XML endpoint and OAI-PMH endpoint for the same format.
-%% @end
-%%--------------------------------------------------------------------
--spec build_describedby_links_for_schema(binary(), od_share:id(), od_handle:id(), binary(), binary()) -> [binary()].
-build_describedby_links_for_schema(BaseUrl, ShareId, HandleId, Domain, MetadataSchema) ->
-    % Map metadata schema to URL path component
-    % Metadata schemas: oai_dc, edm, oai_datacite, datacite
-    MetadataPath = case MetadataSchema of
-        <<"oai_dc">> -> <<"dc">>;           % Dublin Core
-        <<"edm">> -> <<"edm">>;             % Europeana Data Model  
-        <<"oai_datacite">> -> <<"datacite">>; % DataCite in OAI format
-        <<"datacite">> -> <<"datacite">>;   % DataCite
-        _ -> <<"datacite">>                  % Default fallback
-    end,
-    
-    % Determine MIME type based on schema
-    MimeType = case MetadataSchema of
-        <<"edm">> -> <<"application/rdf+xml">>;
-        _ -> <<"application/xml">>
-    end,
-    
-    % Build OAI identifier: oai:<domain>:<handleId>
-    OaiIdentifier = <<"oai:", Domain/binary, ":", HandleId/binary>>,
-    EncodedIdentifier = http_utils:url_encode(OaiIdentifier),
-    
-    % Build OAI-PMH GetRecord URL for this specific metadata format
-    OaiPmhUrl = <<BaseUrl/binary, "/oai_pmh?verb=GetRecord&identifier=", 
-                  EncodedIdentifier/binary, "&metadataPrefix=", MetadataSchema/binary>>,
-    
-    % Build direct metadata XML endpoint URL with proper format
-    MetadataUrl = <<BaseUrl/binary, "/share/", ShareId/binary, "/metadata/", MetadataPath/binary>>,
-    
-    [
-        <<"<", MetadataUrl/binary, ">; rel=\"describedby\"; type=\"", MimeType/binary, "\"">>,
-        <<"<", OaiPmhUrl/binary, ">; rel=\"describedby\"; type=\"", MimeType/binary, "\"">>
-    ].

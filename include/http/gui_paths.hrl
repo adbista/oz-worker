@@ -31,6 +31,10 @@
 % path to the publicly available endpoint for fetching public share info
 -define(PUBLIC_SHARE_REST_PATH(ShareId), <<"/shares/", ShareId/binary, "/public">>).
 
+% Endpoint serving the RFC 9264 linkset document for a share
+-define(SHARE_LINKSET_COWBOY_ROUTE, "/share/:share_id/linkset").
+-define(SHARE_LINKSET_URN(ShareId), <<"/share/", ShareId/binary, "/linkset">>).
+
 % Endpoint for share metadata XML (DataCite, Dublin Core, etc.)
 -define(SHARE_METADATA_COWBOY_ROUTE, "/share/:share_id/metadata/:metadata_format").
 -define(SHARE_METADATA_URN(ShareId, Format), <<"/share/", ShareId/binary, "/metadata/", Format/binary>>).

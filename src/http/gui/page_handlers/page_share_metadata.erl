@@ -9,7 +9,9 @@
 %%% This module implements dynamic_page_behaviour and is called
 %%% when share metadata XML endpoint is visited.
 %%% Returns the metadata XML stored in the share's handle.
-%%% Supports EDM, Dublin Core, and DataCite formats.
+%%% Supports EDM, Dublin Core, DataCite, and OpenAIRE formats.
+%%% 
+%%% Reuses format matching and Content-Type logic from page_public_share module.
 %%% @end
 %%%-------------------------------------------------------------------
 -module(page_share_metadata).
@@ -120,22 +122,8 @@ get_handle_metadata(HandleId, RequestedFormat) ->
             % DEBUG: Log what we're comparing
             ?debug("Metadata format check: Requested=~p, Schema=~p", [RequestedFormat, MetadataSchema]),
             
-            % Check if requested format matches handle's metadata schema
-            FormatMatches = case {RequestedFormat, MetadataSchema} of
-                % Dublin Core
-                {<<"dc">>, <<"oai_dc">>} -> true;
-                % EDM
-                {<<"edm">>, <<"edm">>} -> true;
-                % DataCite - accept both datacite and oai_datacite schemas
-                {<<"datacite">>, <<"datacite">>} -> true;
-                {<<"datacite">>, <<"oai_datacite">>} -> true;
-                % OpenAIRE
-                {<<"openaire">>, <<"oai_openaire">>} -> true;
-                % Fallback - if schemas match exactly
-                {Format, Format} -> true;
-                % Otherwise no match
-                _ -> false
-            end,
+            % Use shared helper function to check format match
+            FormatMatches = share_signposting_api:metadata_format_matches_schema(RequestedFormat, MetadataSchema),
             
             ?debug("Format match result: ~p", [FormatMatches]),
             
@@ -148,8 +136,8 @@ get_handle_metadata(HandleId, RequestedFormat) ->
                         undefined -> 
                             {error, not_found};
                         RawMetadata ->
-                            % Use application/xml for all formats so browsers display inline
-                            ContentType = <<"application/xml; charset=utf-8">>,
+                            % Use shared helper to determine proper Content-Type
+                            ContentType = share_signposting_api:schema_to_content_type(MetadataSchema),
                             {ok, RawMetadata, ContentType}
                     end
             end;
