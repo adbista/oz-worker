@@ -6,25 +6,11 @@
 %%% @end
 %%%-------------------------------------------------------------------
 %%% @doc
-%%% Generates the HTML landing page served for public shares.
+%%% Generates the HTML landing page for public shares (HTTP 200 + JS redirect).
 %%%
-%%% The page:
-%%%   1. Declares the linkset resource via <link rel="linkset"> in <head>
-%%%      so that crawlers and signposting clients can discover it without
-%%%      executing JavaScript.
-%%%   2. Embeds the Schema.org JSON-LD block for search engine indexing
-%%%      and machine-readable metadata discoverability (view-source friendly).
-%%%   3. Immediately redirects the browser to the GUI share page via
-%%%      window.location.replace() (no history entry, same UX as 303).
-%%%   4. Falls back to <meta http-equiv="refresh"> for browsers without JS.
-%%%
-%%% The full linkset is served by the dedicated /share/:id/linkset endpoint.
-%%%
-%%% Rationale for HTTP 200 + JS redirect (instead of HTTP 303):
-%%%   FAIR assessment tools (e.g. F-UJI) require HTTP 200 on the canonical
-%%%   landing page URL.  A 303 redirect would move the signposting Link header
-%%%   to the redirect target, breaking the signposting chain required by the
-%%%   FAIR Signposting spec and RFC 9264 (Linkset).
+%%% Embeds a <link rel="linkset"> in <head>, Schema.org JSON-LD in <body>,
+%%% a JS window.location.replace() redirect, and a <meta http-equiv="refresh">
+%%% fallback for browsers without JS.
 %%% @end
 %%%-------------------------------------------------------------------
 -module(share_landing_page).
@@ -38,17 +24,8 @@
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Builds the HTML landing page document.
-%%
-%% Parameters:
-%%   GuiUrl     – absolute URL of the GUI share page (JS redirect target)
-%%   LinksetUrl – absolute URL of the linkset document endpoint,
-%%                or undefined when share data is not available
-%%   JsonLd     – Schema.org application/ld+json content to embed,
-%%                or undefined when share data is not available
-%%
-%% When LinksetUrl / JsonLd are undefined the page still performs the
-%% JS redirect but omits the machine-readable blocks.
+%% Builds the HTML landing page. GuiUrl is the JS redirect target.
+%% When LinksetUrl or JsonLd are undefined those blocks are omitted.
 %% @end
 %%--------------------------------------------------------------------
 -spec build(
@@ -118,12 +95,7 @@ jsonld_script(JsonLd) ->
 %%--------------------------------------------------------------------
 %% @private
 %% @doc
-%% Escapes a JSON binary for safe embedding inside an HTML <script> block.
-%%
-%% The only dangerous sequence in JSON-inside-HTML is "</" which, when
-%% followed by "script", would prematurely close the surrounding <script>
-%% tag.  Replacing "</" with "<\/" is valid in JSON (the "/" character
-%% MAY be escaped per RFC 8259 §7) and neutralises the injection vector.
+%% Escapes "</" to "<\/" in JSON to prevent premature </script> tag closure.
 %% @end
 %%--------------------------------------------------------------------
 -spec safe_for_script(binary()) -> binary().
@@ -133,12 +105,7 @@ safe_for_script(Json) ->
 %%--------------------------------------------------------------------
 %% @private
 %% @doc
-%% Minimal HTML escaping for URL values placed in HTML attribute values
-%% and JavaScript string literals.
-%%
-%% Only & and " are escaped:
-%%   - & is unsafe in HTML attribute values (e.g. meta refresh, href)
-%%   - " would break the surrounding JS string / HTML attribute
+%% Escapes & and " in URL values used in HTML attributes and JS literals.
 %% @end
 %%--------------------------------------------------------------------
 -spec html_escape(binary()) -> binary().

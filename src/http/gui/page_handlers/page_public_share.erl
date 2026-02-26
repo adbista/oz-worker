@@ -6,23 +6,12 @@
 %%% @end
 %%%-------------------------------------------------------------------
 %%% @doc
-%%% This module implements dynamic_page_behaviour and is called
-%%% when a public share URL (/share/:share_id) is visited.
+%%% Dynamic page handler for /share/:share_id.
 %%%
-%%% Returns HTTP 200 with:
-%%%   - "Link" header carrying FAIR Signposting relations
-%%%     (see share_signposting_api for the full specification)
-%%%   - HTML body that immediately redirects the browser to the GUI
-%%%     share page via window.location.replace() (no history entry)
-%%%
-%%% Rationale for HTTP 200 instead of HTTP 303:
-%%%   FAIR assessment tools (e.g. F-UJI) require HTTP 200 on the
-%%%   canonical landing page URL.  A 303 redirect would move the
-%%%   Signposting Link headers to the redirect target, breaking the
-%%%   signposting chain required by the FAIR Signposting spec and
-%%%   RFC 9264 (Linkset).  window.location.replace() gives identical
-%%%   UX to a 303 redirect while keeping the 200 status and Link
-%%%   headers anchored to the canonical share URL.
+%%% Returns HTTP 200 with a Link: rel="linkset" header and an HTML body that
+%%% immediately redirects the browser to the GUI share page via
+%%% window.location.replace().  HTTP 200 (rather than 303) is required so that
+%%% FAIR assessment tools can read signposting headers on the canonical URL.
 %%% @end
 %%%-------------------------------------------------------------------
 -module(page_public_share).
@@ -84,11 +73,8 @@ handle(<<"HEAD">>, Req) ->
 %%--------------------------------------------------------------------
 %% @private
 %% @doc
-%% Resolves the Signposting Link header map and the GUI redirect URL
-%% for a given share.
-%%
-%% On share-lookup failure the Link header map is empty and the URL
-%% points to the bare GUI share path (best-effort, share may not exist).
+%% Builds Link headers, GUI redirect URL and JSON-LD for the share.
+%% Falls back to empty headers and bare GUI URL when share is not found.
 %% @end
 %%--------------------------------------------------------------------
 -spec build_response_info(od_share:id(), cowboy_req:req()) ->
@@ -110,8 +96,8 @@ build_response_info(ShareId, Req) ->
 %%--------------------------------------------------------------------
 %% @private
 %% @doc
-%% Builds the absolute GUI URL for the share page, appending the
-%% metadata format query parameter when the share has a typed handle.
+%% Builds the absolute GUI URL, appending ?metadata=<fmt> when the share
+%% has a typed handle.
 %% @end
 %%--------------------------------------------------------------------
 -spec build_gui_url(od_share:id(), binary() | undefined) -> binary().
@@ -125,9 +111,8 @@ build_gui_url(ShareId, MetadataFormat) ->
 %%--------------------------------------------------------------------
 %% @private
 %% @doc
-%% Resolves the URL-friendly metadata format for a share by inspecting
-%% the associated handle's OAI-PMH metadata schema.
-%% Returns undefined when the share has no handle or the schema is unknown.
+%% Returns the URL-friendly metadata format for the share's handle schema,
+%% or undefined when there is no handle.
 %% @end
 %%--------------------------------------------------------------------
 -spec get_metadata_format(map()) -> binary() | undefined.

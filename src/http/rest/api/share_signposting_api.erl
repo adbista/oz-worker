@@ -8,42 +8,10 @@
 %%% @doc
 %%% Implements FAIR Signposting for Onezone public share landing pages.
 %%%
-%%% Architecture
-%%% ------------
-%%%   /share/:id           – HTTP 200 landing page (page_public_share)
-%%%                          Link header: rel="linkset" → linkset endpoint
-%%%                          HTML body embeds linkset JSON + Schema.org JSON-LD
-%%%
-%%%   /share/:id/linkset   – HTTP 200 linkset document (page_share_linkset)
-%%%                          Content-Type: application/linkset+json (RFC 9264)
-%%%                          Contains all signposting relations:
-%%%                            cite-as, type, describedby
-%%%
-%%%   /share/:id/metadata/:fmt – HTTP 200 metadata XML (page_share_metadata)
-%%%
-%%% RFC 9264 compliance
-%%% -------------------
-%%%   RFC 9264 defines the application/linkset and application/linkset+json
-%%%   media types and the "linkset" link relation type.  It does NOT mandate
-%%%   a 3xx redirect on the landing page.  The FAIR Signposting spec requires
-%%%   the Link headers to be present on the canonical 200 landing page so that
-%%%   automated tools (e.g. F-UJI) can traverse them without following
-%%%   redirects.
-%%%
-%%% Public API
-%%% ----------
-%%%   Signposting entry points:
-%%%     build_landing_link_header/2  – Link header map for the landing page
-%%%     build_landing_url/2          – canonical landing page URL
-%%%     build_linkset_url/2          – URL of the linkset document
-%%%     build_linkset_json/3         – application/linkset+json body
-%%%     build_jsonld/3               – Schema.org application/ld+json body
-%%%     build_signposting_data/3     – flat [{Rel,Href}|{Rel,Href,Type}] list
-%%%
-%%%   Metadata format utilities (also used by page_share_metadata):
-%%%     metadata_format_to_path/1
-%%%     schema_to_content_type/1
-%%%     metadata_format_matches_schema/2
+%%% Endpoints:
+%%%   /share/:id               – HTTP 200 landing page; Link header → linkset
+%%%   /share/:id/linkset       – RFC 9264 linkset document (cite-as/type/describedby)
+%%%   /share/:id/metadata/:fmt – raw metadata XML
 %%% @end
 %%%-------------------------------------------------------------------
 -module(share_signposting_api).
@@ -114,13 +82,10 @@ build_linkset_url(ShareId, Req) ->
 %% Builds the RFC 9264 application/linkset+json document body.
 %%
 %% The document contains a single link context object anchored at the
-%% canonical landing page URL, carrying the following relations:
+%% canonical landing page URL, carrying:
 %%   cite-as     – PID/DOI (omitted when the share has no handle)
 %%   type        – Schema.org Dataset + AboutPage URIs
 %%   describedby – direct XML endpoint + OAI-PMH GetRecord endpoint
-%%
-%% Returns a compact JSON binary ready to be used as a response body
-%% or embedded in HTML inside a <script type="application/linkset+json">.
 %% @end
 %%--------------------------------------------------------------------
 -spec build_linkset_json(od_share:id(), map(), cowboy_req:req()) -> binary().
@@ -202,9 +167,7 @@ build_jsonld(ShareId, ShareData, Req) ->
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Builds structured signposting data as a flat list of link tuples.
-%% Each element is {Rel, Href} or {Rel, Href, Type}.
-%% Used internally by build_linkset_json/3 and available for reuse.
+%% Builds signposting data as a flat list of {Rel, Href[, Type[, Profile]]} tuples.
 %% @end
 %%--------------------------------------------------------------------
 -spec build_signposting_data(od_share:id(), map(), cowboy_req:req()) ->
@@ -248,14 +211,11 @@ schema_to_content_type(<<"edm">>) -> <<"application/rdf+xml">>;
 schema_to_content_type(_)         -> <<"application/xml">>.
 
 %%--------------------------------------------------------------------
+%% @private
 %% @doc
-%% Returns {DirectProfile, OaiProfile} profile URIs for a metadata schema.
-%% Used to populate the "profile" attribute of describedby links in the
-%% RFC 9264 linkset document.
-%%
-%% For oai_dc the direct endpoint follows the plain DC namespace, while the
-%% OAI-PMH endpoint wraps it in the OAI-DC envelope — hence different profiles.
-%% All other schemas share the same profile for both endpoints.
+%% Returns {DirectProfile, OaiProfile} URIs for the "profile" attribute
+%% of describedby links. oai_dc has distinct profiles for its two endpoints;
+%% all other schemas return the same profile for both.
 %% @end
 %%--------------------------------------------------------------------
 -spec schema_to_profiles(binary()) -> {binary() | undefined, binary() | undefined}.
@@ -279,14 +239,8 @@ schema_to_profiles(_) ->
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Returns true when the URL-facing format name matches the handle's
-%% OAI-PMH metadata schema identifier, handling known aliases.
-%%
-%% Known alias pairs:
-%%   dc       ↔ oai_dc
-%%   datacite ↔ datacite or oai_datacite
-%%   openaire ↔ oai_openaire
-%%   edm      ↔ edm
+%% Returns true when the URL format name matches the handle's OAI-PMH
+%% schema, resolving known aliases (dc↔oai_dc, datacite↔oai_datacite, etc.).
 %% @end
 %%--------------------------------------------------------------------
 -spec metadata_format_matches_schema(binary(), binary()) -> boolean().

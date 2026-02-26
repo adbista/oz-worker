@@ -6,18 +6,13 @@
 %%% @end
 %%%-------------------------------------------------------------------
 %%% @doc
-%%% This module implements dynamic_page_behaviour and handles requests for
-%%% the RFC 9264 linkset document at /share/:share_id/linkset.
+%%% Dynamic page handler for the RFC 9264 linkset document at
+%%% /share/:share_id/linkset.
 %%%
-%%% Returns HTTP 200 with:
-%%%   - Content-Type: application/linkset+json
-%%%   - Link: <landing_url>; rel="anchor"  (optional back-reference per RFC 9264)
-%%%   - Body: linkset JSON containing all FAIR Signposting relations
-%%%           (cite-as, type, describedby) for the share
-%%%
-%%% The linkset document is the single authoritative source of all
-%%% signposting relations.  The landing page (/share/:id) discovers
-%%% it via its Link header and also embeds it inline in the HTML body.
+%%% Returns HTTP 200 with Content-Type: application/linkset+json and a
+%%% Link: rel="anchor" back-reference.  The body contains all FAIR
+%%% Signposting relations (cite-as, type, describedby) for the share.
+%%% Returns 404 when the share does not exist.
 %%% @end
 %%%-------------------------------------------------------------------
 -module(page_share_linkset).

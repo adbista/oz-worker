@@ -6,12 +6,9 @@
 %%% @end
 %%%-------------------------------------------------------------------
 %%% @doc
-%%% This module implements dynamic_page_behaviour and is called
-%%% when share metadata XML endpoint is visited.
-%%% Returns the metadata XML stored in the share's handle.
-%%% Supports EDM, Dublin Core, DataCite, and OpenAIRE formats.
-%%% 
-%%% Reuses format matching and Content-Type logic from page_public_share module.
+%%% Dynamic page handler for /share/:share_id/metadata/:format.
+%%% Returns the raw metadata XML stored in the share's handle.
+%%% Supported formats: dc, datacite, openaire, edm.
 %%% @end
 %%%-------------------------------------------------------------------
 -module(page_share_metadata).
@@ -35,19 +32,12 @@
 %%--------------------------------------------------------------------
 %% @doc
 %% {@link dynamic_page_behaviour} callback handle/2.
-%% Handles GET and HEAD requests for share metadata XML.
-%% Returns DataCite or Dublin Core XML metadata for the share.
 %% @end
 %%--------------------------------------------------------------------
 -spec handle(gui:method(), cowboy_req:req()) -> cowboy_req:req().
 handle(<<"GET">>, Req) ->
-    ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
-    % Extract format from path binding: datacite, dc, edm
+    ShareId        = cowboy_req:binding(?SHARE_ID_BINDING, Req),
     MetadataFormat = cowboy_req:binding(metadata_format, Req),
-    
-    % DEBUG: Log what format was extracted from URL
-    ?debug("Share metadata request: ShareId=~p, MetadataFormat=~p", [ShareId, MetadataFormat]),
-    
     try
         case get_share_metadata_xml(ShareId, MetadataFormat) of
             {ok, XmlContent, ContentType} ->
@@ -86,11 +76,10 @@ handle(<<"HEAD">>, Req) ->
 %%--------------------------------------------------------------------
 %% @private
 %% @doc
-%% Retrieves metadata XML from share's handle.
-%% Verifies that handle has metadata in the requested format.
+%% Retrieves metadata XML for the share's handle in the requested format.
 %% @end
 %%--------------------------------------------------------------------
--spec get_share_metadata_xml(od_share:id(), binary()) -> 
+-spec get_share_metadata_xml(od_share:id(), binary()) ->
     {ok, binary(), binary()} | {error, term()}.
 get_share_metadata_xml(ShareId, RequestedFormat) ->
     case share_logic:get_public_data(?ROOT, ShareId) of
@@ -108,35 +97,25 @@ get_share_metadata_xml(ShareId, RequestedFormat) ->
 %%--------------------------------------------------------------------
 %% @private
 %% @doc
-%% Retrieves XML metadata from handle.
-%% Checks if handle's metadata schema matches requested format.
+%% Retrieves XML metadata from a handle, checking the format matches.
 %% @end
 %%--------------------------------------------------------------------
--spec get_handle_metadata(od_handle:id(), binary()) -> 
+-spec get_handle_metadata(od_handle:id(), binary()) ->
     {ok, binary(), binary()} | {error, term()}.
 get_handle_metadata(HandleId, RequestedFormat) ->
     case handle_logic:get_public_data(?ROOT, HandleId) of
         {ok, HandleData} ->
             MetadataSchema = maps:get(<<"metadataSchema">>, HandleData, <<"datacite">>),
-            
-            % DEBUG: Log what we're comparing
-            ?debug("Metadata format check: Requested=~p, Schema=~p", [RequestedFormat, MetadataSchema]),
-            
-            % Use shared helper function to check format match
-            FormatMatches = share_signposting_api:metadata_format_matches_schema(RequestedFormat, MetadataSchema),
-            
-            ?debug("Format match result: ~p", [FormatMatches]),
-            
-            case FormatMatches of
+            case share_signposting_api:metadata_format_matches_schema(RequestedFormat, MetadataSchema) of
                 false ->
-                    ?error("Format mismatch: requested ~p but handle has ~p", [RequestedFormat, MetadataSchema]),
+                    ?debug("Metadata format mismatch: requested ~p but handle has ~p",
+                           [RequestedFormat, MetadataSchema]),
                     {error, format_mismatch};
                 true ->
                     case maps:get(<<"metadata">>, HandleData, undefined) of
-                        undefined -> 
+                        undefined ->
                             {error, not_found};
                         RawMetadata ->
-                            % Use shared helper to determine proper Content-Type
                             ContentType = share_signposting_api:schema_to_content_type(MetadataSchema),
                             {ok, RawMetadata, ContentType}
                     end
