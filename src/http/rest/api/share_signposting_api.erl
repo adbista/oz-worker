@@ -18,6 +18,7 @@
 -author("Adam Bista").
 
 -include("datastore/oz_datastore_models.hrl").
+-include("http/gui_paths.hrl").
 -include_lib("ctool/include/logging.hrl").
 
 %% Signposting API
@@ -25,6 +26,7 @@
     build_landing_link_header/2,
     build_landing_url/2,
     build_linkset_url/2,
+    build_jsonld_url/2,
     build_linkset_json/3,
     build_jsonld/3,
     build_signposting_data/3
@@ -79,7 +81,7 @@ build_linkset_url(ShareId, Req) ->
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Builds the RFC 9264 application/linkset+json document body.
+%% Builds application/linkset+json document body.
 %%
 %% The document contains a single link context object anchored at the
 %% canonical landing page URL, carrying:
@@ -95,6 +97,15 @@ build_linkset_json(ShareId, ShareData, Req) ->
 
     CiteAsLinks = [#{<<"href">> => H, <<"type">> => <<"text/html">>} || {<<"cite-as">>, H} <- SignData],
     TypeLinks   = [#{<<"href">> => H} || {<<"type">>,    H} <- SignData],
+    ItemLinks = [
+        case T of
+            {<<"item">>, H, Mime} ->
+                #{<<"href">> => H, <<"type">> => Mime};
+            {<<"item">>, H} ->
+                #{<<"href">> => H}
+        end
+        || T <- SignData, element(1, T) =:= <<"item">>
+    ],
     DescByLinks = [
         case T of
             {<<"describedby">>, H, Mime, undefined} ->
@@ -109,13 +120,13 @@ build_linkset_json(ShareId, ShareData, Req) ->
         || T <- SignData, element(1, T) =:= <<"describedby">>
     ],
 
-    %% Build the context object; omit empty relation arrays (RFC 9264 §4.2)
     Ctx0 = #{<<"anchor">> => LandingUrl},
-    Ctx1 = case CiteAsLinks of [] -> Ctx0; _ -> Ctx0#{<<"cite-as">>    => CiteAsLinks} end,
-    Ctx2 = case TypeLinks   of [] -> Ctx1; _ -> Ctx1#{<<"type">>       => TypeLinks}   end,
-    Ctx3 = case DescByLinks of [] -> Ctx2; _ -> Ctx2#{<<"describedby">> => DescByLinks} end,
+    Ctx1 = case CiteAsLinks of [] -> Ctx0; _ -> Ctx0#{<<"cite-as">>     => CiteAsLinks} end,
+    Ctx2 = case TypeLinks   of [] -> Ctx1; _ -> Ctx1#{<<"type">>        => TypeLinks} end,
+    Ctx3 = case ItemLinks   of [] -> Ctx2; _ -> Ctx2#{<<"item">>        => ItemLinks} end,
+    Ctx4 = case DescByLinks of [] -> Ctx3; _ -> Ctx3#{<<"describedby">> => DescByLinks} end,
 
-    json_utils:encode(#{<<"linkset">> => [Ctx3]}).
+    json_utils:encode(#{<<"linkset">> => [Ctx4]}).
 
 %%--------------------------------------------------------------------
 %% @doc
@@ -165,21 +176,50 @@ build_jsonld(ShareId, ShareData, Req) ->
 
     json_utils:encode(M2, [pretty]).
 
+
+%%--------------------------------------------------------------------
+%% @private
+%% @doc
+%% Builds the absolute URL of the JSON-LD manifest endpoint.
+%% @end
+%%--------------------------------------------------------------------
+-spec build_jsonld_url(od_share:id(), cowboy_req:req()) -> binary().
+build_jsonld_url(ShareId, Req) ->
+    BaseUrl = build_base_url(Req),
+    Path = ?SHARE_JSONLD_MANIFEST_URN(ShareId),
+    <<BaseUrl/binary, Path/binary>>.
 %%--------------------------------------------------------------------
 %% @doc
 %% Builds signposting data as a flat list of {Rel, Href[, Type[, Profile]]} tuples.
 %% @end
 %%--------------------------------------------------------------------
 -spec build_signposting_data(od_share:id(), map(), cowboy_req:req()) ->
-    [{binary(), binary()} | {binary(), binary(), binary()} |
+    [{binary(), binary()} |
+     {binary(), binary(), binary()} |
      {binary(), binary(), binary(), binary() | undefined}].
 build_signposting_data(ShareId, ShareData, Req) ->
     lists:flatten([
         build_cite_as_data(ShareData),
         build_type_data(),
-        build_describedby_data(ShareId, ShareData, Req)
+        build_item_data(ShareId, Req),
+        build_describedby_data(ShareId, ShareData, Req),
+        build_jsonld_describedby_data(ShareId, Req)
     ]).
 
+
+
+
+%%--------------------------------------------------------------------
+%% @private
+%% @doc
+%% Builds describedby link data pointing to the JSON-LD manifest endpoint.
+%% @end
+%%--------------------------------------------------------------------
+-spec build_jsonld_describedby_data(od_share:id(), cowboy_req:req()) ->
+    [{binary(), binary(), binary()}].
+build_jsonld_describedby_data(ShareId, Req) ->
+    JsonLdUrl = build_jsonld_url(ShareId, Req),
+    [{<<"describedby">>, JsonLdUrl, <<"application/ld+json">>}].
 %%%===================================================================
 %%% Metadata format utilities (shared with page_share_metadata)
 %%%===================================================================
@@ -194,10 +234,9 @@ build_signposting_data(ShareId, ShareData, Req) ->
 -spec metadata_format_to_path(binary()) -> binary().
 metadata_format_to_path(<<"oai_dc">>)       -> <<"dc">>;
 metadata_format_to_path(<<"edm">>)          -> <<"edm">>;
-metadata_format_to_path(<<"oai_datacite">>) -> <<"datacite">>;
 metadata_format_to_path(<<"datacite">>)     -> <<"datacite">>;
 metadata_format_to_path(<<"oai_openaire">>) -> <<"openaire">>;
-metadata_format_to_path(_)                  -> <<"datacite">>. %% default fallback
+metadata_format_to_path(_)                  -> <<"dc">>. %% default fallback
 
 %%--------------------------------------------------------------------
 %% @doc
@@ -208,6 +247,7 @@ metadata_format_to_path(_)                  -> <<"datacite">>. %% default fallba
 %%--------------------------------------------------------------------
 -spec schema_to_content_type(binary()) -> binary().
 schema_to_content_type(<<"edm">>) -> <<"application/rdf+xml">>;
+schema_to_content_type(<<"datacite">>) -> <<"application/vnd.datacite.datacite+xml">>;
 schema_to_content_type(_)         -> <<"application/xml">>.
 
 %%--------------------------------------------------------------------
@@ -255,6 +295,7 @@ metadata_format_matches_schema(RequestedFormat, MetadataSchema) ->
         _                                    -> false
     end.
 
+
 %%%===================================================================
 %%% Internal link builders
 %%%===================================================================
@@ -299,6 +340,40 @@ build_type_data() ->
         {<<"type">>, <<"https://schema.org/AboutPage">>}
     ].
 
+
+%%--------------------------------------------------------------------
+%% @private
+%% @doc
+%% Builds item link data pointing to the shared root object's content URL:
+%%   /api/v3/onezone/shares/data/{file_id}/content
+%% Returns [] when the share cannot be resolved.
+%% @end
+%%--------------------------------------------------------------------
+-spec build_item_data(od_share:id(), cowboy_req:req()) -> [{binary(), binary(), binary()}].
+build_item_data(ShareId, Req) ->
+    BaseUrl = build_base_url(Req),
+    case od_share:get(ShareId) of
+        {ok, #document{value = #od_share{
+            space = SpaceId,
+            root_file_uuid = RootFileUuid
+        }}} ->
+            ShareGuid = file_id:pack_share_guid(RootFileUuid, SpaceId, ShareId),
+            case file_id:guid_to_objectid(ShareGuid) of
+                {ok, RootFileObjectId} ->
+                    ContentUrl = <<
+                        BaseUrl/binary,
+                        "/api/v3/onezone/shares/data/",
+                        RootFileObjectId/binary,
+                        "/content"
+                    >>,
+                    [{<<"item">>, ContentUrl, <<"application/x-tar">>}];
+                {error, _} ->
+                    []
+            end;
+        {error, _} ->
+            []
+    end.
+
 %%--------------------------------------------------------------------
 %% @private
 %% @doc
@@ -313,7 +388,8 @@ build_type_data() ->
 %% @end
 %%--------------------------------------------------------------------
 -spec build_describedby_data(od_share:id(), map(), cowboy_req:req()) ->
-    [{binary(), binary(), binary()}].
+    [{binary(), binary(), binary()} |
+     {binary(), binary(), binary(), binary() | undefined}].
 build_describedby_data(ShareId, ShareData, Req) ->
     BaseUrl = build_base_url(Req),
     case maps:get(<<"handleId">>, ShareData, undefined) of
@@ -350,7 +426,8 @@ build_describedby_data(ShareId, ShareData, Req) ->
     HandleId :: od_handle:id(),
     Host     :: binary(),
     Schema   :: binary()
-) -> [{binary(), binary(), binary()}].
+) -> [{binary(), binary(), binary()} |
+      {binary(), binary(), binary(), binary() | undefined}].
 build_describedby_for_schema(BaseUrl, ShareId, HandleId, Host, Schema) ->
     Path                        = metadata_format_to_path(Schema),
     MimeType                    = schema_to_content_type(Schema),
@@ -359,7 +436,7 @@ build_describedby_for_schema(BaseUrl, ShareId, HandleId, Host, Schema) ->
     OaiEnc    = http_utils:url_encode(OaiId),
     OaiUrl    = <<BaseUrl/binary, "/oai_pmh?verb=GetRecord&identifier=",
                   OaiEnc/binary, "&metadataPrefix=", Schema/binary>>,
-    DirectUrl = <<BaseUrl/binary, "/share/", ShareId/binary, "/metadata/", Path/binary>>,
+    DirectUrl  = <<BaseUrl/binary, "/share/", ShareId/binary, "/metadata/", Path/binary>>,
     [
         {<<"describedby">>, DirectUrl, MimeType, DirectProfile},
         {<<"describedby">>, OaiUrl,    <<"text/xml">>, undefined}

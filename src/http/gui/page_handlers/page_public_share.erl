@@ -43,6 +43,8 @@
 -spec handle(gui:method(), cowboy_req:req()) -> cowboy_req:req().
 handle(<<"GET">>, Req) ->
     ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
+    ?info("[page_public_share] GET ~s | headers: ~p",
+          [ShareId, maps:to_list(cowboy_req:headers(Req))]),
     try
         {LinkHeaders, GuiUrl, LinksetUrl, JsonLd} = build_response_info(ShareId, Req),
         HtmlBody = share_landing_page:build(GuiUrl, LinksetUrl, JsonLd),
@@ -54,8 +56,18 @@ handle(<<"GET">>, Req) ->
         cowboy_req:reply(?HTTP_400_BAD_REQUEST, Req)
     end;
 
+
+% STARY KOD:
+% handle(<<"GET">>, Req) ->
+%     ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
+%     Uri = oz_worker:get_uri(gui_static:oz_worker_gui_path(?PUBLIC_SHARE_GUI_PATH(ShareId))),
+%     cowboy_req:reply(?HTTP_303_SEE_OTHER, #{?HDR_LOCATION => Uri}, Req)
+
+
 handle(<<"HEAD">>, Req) ->
     ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
+    ?info("[page_public_share] HEAD ~s | headers: ~p",
+          [ShareId, maps:to_list(cowboy_req:headers(Req))]),
     try
         {LinkHeaders, _GuiUrl, _LinksetUrl, _JsonLd} = build_response_info(ShareId, Req),
         Headers = maps:put(?HDR_CONTENT_TYPE, <<"text/html; charset=utf-8">>, LinkHeaders),
@@ -78,8 +90,10 @@ handle(<<"HEAD">>, Req) ->
 %% @end
 %%--------------------------------------------------------------------
 -spec build_response_info(od_share:id(), cowboy_req:req()) ->
-    {LinkHeaders :: #{binary() => binary()}, GuiUrl :: binary(),
-     LinksetUrl :: binary(), JsonLd :: binary() | undefined}.
+    {LinkHeaders :: #{binary() => binary()},
+     GuiUrl :: binary(),
+     LinksetUrl :: binary(),
+     JsonLd :: binary() | undefined}.
 build_response_info(ShareId, Req) ->
     LinkHeaders = share_signposting_api:build_landing_link_header(ShareId, Req),
     LinksetUrl  = share_signposting_api:build_linkset_url(ShareId, Req),
@@ -87,12 +101,11 @@ build_response_info(ShareId, Req) ->
         {ok, ShareData} ->
             MetadataFormat = get_metadata_format(ShareData),
             GuiUrl         = build_gui_url(ShareId, MetadataFormat),
-            JsonLd         = share_signposting_api:build_jsonld(ShareId, ShareData, Req),
+            JsonLd         = page_share_jsonld:build_manifest_jsonld(ShareId, ShareData, Req),
             {LinkHeaders, GuiUrl, LinksetUrl, JsonLd};
         {error, _} ->
             {#{}, build_gui_url(ShareId, undefined), LinksetUrl, undefined}
     end.
-
 %%--------------------------------------------------------------------
 %% @private
 %% @doc

@@ -35,7 +35,17 @@
 -define(SHARE_LINKSET_COWBOY_ROUTE, "/share/:share_id/linkset").
 -define(SHARE_LINKSET_URN(ShareId), <<"/share/", ShareId/binary, "/linkset">>).
 
+-define(SHARE_JSONLD_COWBOY_ROUTE, "/share/:share_id/manifest.jsonld").
+-define(SHARE_JSONLD_MANIFEST_COWBOY_ROUTE, "/share/:share_id/metadata/manifest-jsonld").
+-define(SHARE_JSONLD_MANIFEST_URN(ShareId), <<"/share/", ShareId/binary, "/metadata/manifest-jsonld">>).
+
 % Endpoint for share metadata XML (DataCite, Dublin Core, etc.)
+-ifdef(SHARE_METADATA_COWBOY_ROUTE).
+-undef(SHARE_METADATA_COWBOY_ROUTE).
+-endif.
+-ifdef(SHARE_METADATA_URN).
+-undef(SHARE_METADATA_URN).
+-endif.
 -define(SHARE_METADATA_COWBOY_ROUTE, "/share/:share_id/metadata/:metadata_format").
 -define(SHARE_METADATA_URN(ShareId, Format), <<"/share/", ShareId/binary, "/metadata/", Format/binary>>).
 
