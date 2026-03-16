@@ -173,8 +173,60 @@ build_jsonld(ShareId, ShareData, Req) ->
         undefined -> M1;
         Pid2      -> M1#{<<"identifier">> => Pid2}
     end,
+    M3 = M2#{
+        <<"isAccessibleForFree">> => true,
+        <<"conditionsOfAccess">> => <<"Open access">>,
+        <<"license">> => <<"https://creativecommons.org/publicdomain/zero/1.0/">>
+    },
+    M4 = case resolve_publisher_name(ShareData) of
+        undefined -> M3;
+        PublisherName -> M3#{<<"publisher">> => #{
+            <<"@type">> => <<"Organization">>,
+            <<"name">> => PublisherName
+        }}
+    end,
 
-    json_utils:encode(M2, [pretty]).
+    json_utils:encode(M4, [pretty]).
+
+
+%%--------------------------------------------------------------------
+%% @private
+%% @doc
+%% Resolves publisher name for JSON-LD manifest.
+%% Preference: space.organization_name; fallback to Onezone name; otherwise "Onedata".
+%% @end
+%%--------------------------------------------------------------------
+-spec resolve_publisher_name(map()) -> binary() | undefined.
+resolve_publisher_name(ShareData) ->
+    SpaceId = maps:get(<<"spaceId">>, ShareData, undefined),
+    PublisherFromSpace = case SpaceId of
+        undefined -> undefined;
+        _ -> case od_space:get(SpaceId) of
+            {ok, #document{value = #od_space{organization_name = OrgName}}} ->
+                normalize_publisher_name(OrgName);
+            _ -> undefined
+        end
+    end,
+    case PublisherFromSpace of
+        undefined -> case normalize_publisher_name(oz_worker:get_name()) of
+            undefined -> <<"Onedata">>;
+            Name -> Name
+        end;
+        _ -> PublisherFromSpace
+    end.
+
+
+%%--------------------------------------------------------------------
+%% @private
+%% @doc
+%% Normalizes publisher name, returning undefined for empty values.
+%% @end
+%%--------------------------------------------------------------------
+-spec normalize_publisher_name(binary() | undefined | list()) -> binary() | undefined.
+normalize_publisher_name(undefined) -> undefined;
+normalize_publisher_name(<<>>) -> undefined;
+normalize_publisher_name(Name) when is_list(Name) -> normalize_publisher_name(list_to_binary(Name));
+normalize_publisher_name(Name) when is_binary(Name) -> Name.
 
 
 %%--------------------------------------------------------------------
