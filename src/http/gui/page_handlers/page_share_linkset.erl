@@ -6,13 +6,8 @@
 %%% @end
 %%%-------------------------------------------------------------------
 %%% @doc
-%%% Dynamic page handler for the RFC 9264 linkset document at
-%%% /share/:share_id/linkset.
-%%%
-%%% Returns HTTP 200 with Content-Type: application/linkset+json and a
-%%% Link: rel="anchor" back-reference.  The body contains all FAIR
-%%% Signposting relations (cite-as, type, describedby) for the share.
-%%% Returns 404 when the share does not exist.
+%%% Minimal handler for the RFC 9264 linkset endpoint at /share/:id/linkset.
+%%% All linkset logic lives in handle_signposting.
 %%% @end
 %%%-------------------------------------------------------------------
 -module(page_share_linkset).
@@ -28,59 +23,20 @@
 
 -export([handle/2]).
 
--define(CONTENT_TYPE_LINKSET, <<"application/linkset+json">>).
-
-%%%===================================================================
-%%% API
-%%%===================================================================
-
-%%--------------------------------------------------------------------
-%% @doc
-%% {@link dynamic_page_behaviour} callback handle/2.
-%%
-%% GET  - serves the application/linkset+json document.
-%% HEAD - same headers, no body.
-%% @end
-%%--------------------------------------------------------------------
 -spec handle(gui:method(), cowboy_req:req()) -> cowboy_req:req().
 handle(<<"GET">>, Req) ->
     ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
     try
         case share_logic:get_public_data(?ROOT, ShareId) of
             {ok, ShareData} ->
-                LinksetJson = share_signposting_api:build_linkset_json(ShareId, ShareData, Req),
-                LandingUrl  = share_signposting_api:build_landing_url(ShareId, Req),
-                %% Optional back-reference to the landing page per RFC 9264 §6
-                AnchorLink  = <<"<", LandingUrl/binary, ">; rel=\"anchor\"">>,
+                Json = handle_signposting:build_linkset_json(ShareId, ShareData, Req),
                 cowboy_req:reply(?HTTP_200_OK, #{
-                    ?HDR_CONTENT_TYPE => ?CONTENT_TYPE_LINKSET,
-                    <<"link">>        => AnchorLink
-                }, LinksetJson, Req);
-            {error, _} ->
-                cowboy_req:reply(?HTTP_404_NOT_FOUND, #{
-                    ?HDR_CONTENT_TYPE => <<"application/json">>
-                }, <<"{\"error\":\"not_found\"}">>, Req)
-        end
-    catch Class:Reason:Stacktrace ->
-        ?debug_exception("Error serving share linkset", Class, Reason, Stacktrace),
-        cowboy_req:reply(?HTTP_400_BAD_REQUEST, Req)
-    end;
-
-handle(<<"HEAD">>, Req) ->
-    ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
-    try
-        case share_logic:get_public_data(?ROOT, ShareId) of
-            {ok, _ShareData} ->
-                LandingUrl = share_signposting_api:build_landing_url(ShareId, Req),
-                AnchorLink = <<"<", LandingUrl/binary, ">; rel=\"anchor\"">>,
-                cowboy_req:reply(?HTTP_200_OK, #{
-                    ?HDR_CONTENT_TYPE => ?CONTENT_TYPE_LINKSET,
-                    <<"link">>        => AnchorLink
-                }, Req);
+                    ?HDR_CONTENT_TYPE => <<"application/linkset+json">>
+                }, Json, Req);
             {error, _} ->
                 cowboy_req:reply(?HTTP_404_NOT_FOUND, Req)
         end
     catch Class:Reason:Stacktrace ->
-        ?debug_exception("Error serving share linkset HEAD", Class, Reason, Stacktrace),
-        cowboy_req:reply(?HTTP_400_BAD_REQUEST, Req)
+        ?debug_exception("Error while serving share linkset", Class, Reason, Stacktrace),
+        cowboy_req:reply(?HTTP_500_INTERNAL_SERVER_ERROR, Req)
     end.

@@ -14,7 +14,7 @@
 %%%   /share/:id/metadata/:fmt - raw metadata XML
 %%% @end
 %%%-------------------------------------------------------------------
--module(share_signposting_api).
+-module(handle_signposting).
 -author("Adam Bista").
 
 -include("datastore/oz_datastore_models.hrl").
@@ -24,19 +24,13 @@
 %% Signposting API
 -export([
     build_landing_link_header/2,
-    build_landing_url/2,
     build_linkset_url/2,
-    build_jsonld_url/2,
     build_linkset_json/3,
+    build_landing_url/2,
+    build_jsonld_url/2,
     build_cite_as_data/1,
-    build_signposting_data/3
-]).
-
-%% Metadata format utilities (shared with page_share_metadata)
--export([
-    metadata_format_to_path/1,
-    schema_to_content_type/1,
-    metadata_format_matches_schema/2
+    build_signposting_data/3,
+    build_content_url/2
 ]).
 
 %%%===================================================================
@@ -45,33 +39,19 @@
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Builds the HTTP "Link" header map for the landing page.
-%% Contains a single link pointing to the linkset document:
-%%   <linkset_url>; rel="linkset"; type="application/linkset+json"
+%% Builds the HTTP "Link" header for the landing page response (HTTP 200).
+%% Points to the linkset document: rel="linkset".
 %% @end
 %%--------------------------------------------------------------------
 -spec build_landing_link_header(od_share:id(), cowboy_req:req()) ->
     #{binary() => binary()}.
 build_landing_link_header(ShareId, Req) ->
     LinksetUrl = build_linkset_url(ShareId, Req),
-    Value = <<"<", LinksetUrl/binary,
-              ">; rel=\"linkset\"; type=\"application/linkset+json\"">>,
-    #{<<"link">> => Value}.
+    #{<<"link">> => <<"<", LinksetUrl/binary, ">; rel=\"linkset\"; type=\"application/linkset+json\"">>}.
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Builds the absolute URL of the canonical landing page.
-%% This URL is used as the "anchor" value inside the linkset document.
-%% @end
-%%--------------------------------------------------------------------
--spec build_landing_url(od_share:id(), cowboy_req:req()) -> binary().
-build_landing_url(ShareId, Req) ->
-    BaseUrl = build_base_url(Req),
-    <<BaseUrl/binary, "/share/", ShareId/binary>>.
-
-%%--------------------------------------------------------------------
-%% @doc
-%% Builds the absolute URL of the linkset document endpoint.
+%% Builds the absolute URL of the linkset endpoint.
 %% @end
 %%--------------------------------------------------------------------
 -spec build_linkset_url(od_share:id(), cowboy_req:req()) -> binary().
@@ -81,52 +61,31 @@ build_linkset_url(ShareId, Req) ->
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Builds application/linkset+json document body.
-%%
-%% The document contains a single link context object anchored at the
-%% canonical landing page URL, carrying:
-%%   cite-as     - PID/DOI (omitted when the share has no handle)
-%%   type        - Schema.org Dataset and AboutPage URIs
-%%   describedby - direct XML endpoint and OAI-PMH GetRecord endpoint
+%% Builds the RFC 9264 linkset JSON document for a share.
+%% Groups all signposting tuples by relation type and anchors to
+%% the canonical landing page URL.
 %% @end
 %%--------------------------------------------------------------------
 -spec build_linkset_json(od_share:id(), map(), cowboy_req:req()) -> binary().
 build_linkset_json(ShareId, ShareData, Req) ->
     LandingUrl = build_landing_url(ShareId, Req),
     SignData   = build_signposting_data(ShareId, ShareData, Req),
+    Grouped = lists:foldl(fun(Tuple, Acc) ->
+        {Rel, Entry} = signposting_tuple_to_linkset_entry(Tuple),
+        maps:update_with(Rel, fun(L) -> L ++ [Entry] end, [Entry], Acc)
+    end, #{}, SignData),
+    LinksetObj = maps:merge(#{<<"anchor">> => LandingUrl}, Grouped),
+    json_utils:encode(#{<<"linkset">> => [LinksetObj]}).
 
-    CiteAsLinks = [#{<<"href">> => H, <<"type">> => <<"text/html">>} || {<<"cite-as">>, H} <- SignData],
-    TypeLinks   = [#{<<"href">> => H} || {<<"type">>,    H} <- SignData],
-    ItemLinks = [
-        case T of
-            {<<"item">>, H, Mime} ->
-                #{<<"href">> => H, <<"type">> => Mime};
-            {<<"item">>, H} ->
-                #{<<"href">> => H}
-        end
-        || T <- SignData, element(1, T) =:= <<"item">>
-    ],
-    DescByLinks = [
-        case T of
-            {<<"describedby">>, H, Mime, undefined} ->
-                #{<<"href">> => H, <<"type">> => Mime};
-            {<<"describedby">>, H, Mime, Profile} ->
-                #{<<"href">> => H, <<"type">> => Mime, <<"profile">> => Profile};
-            {<<"describedby">>, H, Mime} ->
-                #{<<"href">> => H, <<"type">> => Mime};
-            {<<"describedby">>, H} ->
-                #{<<"href">> => H}
-        end
-        || T <- SignData, element(1, T) =:= <<"describedby">>
-    ],
-
-    Ctx0 = #{<<"anchor">> => LandingUrl},
-    Ctx1 = case CiteAsLinks of [] -> Ctx0; _ -> Ctx0#{<<"cite-as">>     => CiteAsLinks} end,
-    Ctx2 = case TypeLinks   of [] -> Ctx1; _ -> Ctx1#{<<"type">>        => TypeLinks} end,
-    Ctx3 = case ItemLinks   of [] -> Ctx2; _ -> Ctx2#{<<"item">>        => ItemLinks} end,
-    Ctx4 = case DescByLinks of [] -> Ctx3; _ -> Ctx3#{<<"describedby">> => DescByLinks} end,
-
-    json_utils:encode(#{<<"linkset">> => [Ctx4]}).
+%%--------------------------------------------------------------------
+%% @doc
+%% Builds the absolute URL of the canonical landing page.
+%% @end
+%%--------------------------------------------------------------------
+-spec build_landing_url(od_share:id(), cowboy_req:req()) -> binary().
+build_landing_url(ShareId, Req) ->
+    BaseUrl = build_base_url(Req),
+    <<BaseUrl/binary, "/share/", ShareId/binary>>.
 
 %%--------------------------------------------------------------------
 %% @doc
@@ -171,81 +130,19 @@ build_signposting_data(ShareId, ShareData, Req) ->
 build_jsonld_describedby_data(ShareId, Req) ->
     JsonLdUrl = build_jsonld_url(ShareId, Req),
     [{<<"describedby">>, JsonLdUrl, <<"application/ld+json">>}].
-%%%===================================================================
-%%% Metadata format utilities (shared with page_share_metadata)
-%%%===================================================================
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Maps OAI-PMH metadata schema identifiers to URL-friendly path
-%% segments used in /share/:id/metadata/:format endpoints.
-%% Falls back to "datacite" for unknown schemas.
+%% Returns the absolute content-download URL for the share's root file,
+%% or `undefined' when the share or its root file cannot be resolved.
 %% @end
 %%--------------------------------------------------------------------
--spec metadata_format_to_path(binary()) -> binary().
-metadata_format_to_path(<<"oai_dc">>)       -> <<"dc">>;
-metadata_format_to_path(<<"edm">>)          -> <<"edm">>;
-metadata_format_to_path(<<"datacite">>)     -> <<"datacite">>;
-metadata_format_to_path(<<"oai_openaire">>) -> <<"openaire">>;
-metadata_format_to_path(_)                  -> <<"dc">>. %% default fallback
-
-%%--------------------------------------------------------------------
-%% @doc
-%% Returns the MIME Content-Type for a metadata schema.
-%% EDM (Europeana Data Model) uses RDF/XML; all others use plain XML.
-%% Note: no charset suffix — XML defaults to UTF-8 per RFC 7303.
-%% @end
-%%--------------------------------------------------------------------
--spec schema_to_content_type(binary()) -> binary().
-schema_to_content_type(<<"edm">>) -> <<"application/rdf+xml">>;
-schema_to_content_type(<<"datacite">>) -> <<"application/vnd.datacite.datacite+xml">>;
-schema_to_content_type(_)         -> <<"application/xml">>.
-
-%%--------------------------------------------------------------------
-%% @private
-%% @doc
-%% Returns {DirectProfile, OaiProfile} URIs for the "profile" attribute
-%% of describedby links. oai_dc has distinct profiles for its two endpoints;
-%% all other schemas return the same profile for both.
-%% @end
-%%--------------------------------------------------------------------
--spec schema_to_profiles(binary()) -> {binary() | undefined, binary() | undefined}.
-schema_to_profiles(<<"oai_dc">>) ->
-    {<<"http://purl.org/dc/elements/1.1/">>,
-     <<"http://www.openarchives.org/OAI/2.0/oai_dc/">>};
-schema_to_profiles(<<"oai_datacite">>) ->
-    P = <<"http://datacite.org/schema/kernel-4">>,
-    {P, P};
-schema_to_profiles(<<"datacite">>) ->
-    P = <<"http://datacite.org/schema/kernel-4">>,
-    {P, P};
-schema_to_profiles(<<"oai_openaire">>) ->
-    P = <<"http://namespace.openaire.eu/schema/oaire/">>,
-    {P, P};
-schema_to_profiles(<<"edm">>) ->
-    P = <<"http://www.europeana.eu/schemas/edm/">>,
-    {P, P};
-schema_to_profiles(_) ->
-    {undefined, undefined}.
-
-%%--------------------------------------------------------------------
-%% @doc
-%% Returns true when the URL format name matches the handle's OAI-PMH
-%% schema, resolving known aliases (dc/oai_dc, datacite/oai_datacite, etc.).
-%% @end
-%%--------------------------------------------------------------------
--spec metadata_format_matches_schema(binary(), binary()) -> boolean().
-metadata_format_matches_schema(RequestedFormat, MetadataSchema) ->
-    case {RequestedFormat, MetadataSchema} of
-        {<<"dc">>,       <<"oai_dc">>}       -> true;
-        {<<"edm">>,      <<"edm">>}          -> true;
-        {<<"datacite">>, <<"datacite">>}     -> true;
-        {<<"datacite">>, <<"oai_datacite">>} -> true;
-        {<<"openaire">>, <<"oai_openaire">>} -> true;
-        {Format,         Format}             -> true;  %% exact match fallback
-        _                                    -> false
+-spec build_content_url(od_share:id(), cowboy_req:req()) -> binary() | undefined.
+build_content_url(ShareId, Req) ->
+    case build_item_data(ShareId, Req) of
+        [{<<"item">>, ContentUrl, _}] -> ContentUrl;
+        [] -> undefined
     end.
-
 
 %%%===================================================================
 %%% Internal link builders
@@ -380,9 +277,9 @@ build_describedby_data(ShareId, ShareData, Req) ->
 ) -> [{binary(), binary(), binary()} |
       {binary(), binary(), binary(), binary() | undefined}].
 build_describedby_for_schema(BaseUrl, ShareId, HandleId, Host, Schema) ->
-    Path                        = metadata_format_to_path(Schema),
-    MimeType                    = schema_to_content_type(Schema),
-    {DirectProfile, _OaiProfile} = schema_to_profiles(Schema),
+    Path                        = handle_metadata_schema:format_to_path(Schema),
+    MimeType                    = handle_metadata_schema:schema_to_content_type(Schema),
+    {DirectProfile, _OaiProfile} = handle_metadata_schema:schema_to_profiles(Schema),
     OaiId     = <<"oai:", Host/binary, ":", HandleId/binary>>,
     OaiEnc    = http_utils:url_encode(OaiId),
     OaiUrl    = <<BaseUrl/binary, "/oai_pmh?verb=GetRecord&identifier=",
@@ -397,11 +294,21 @@ build_describedby_for_schema(BaseUrl, ShareId, HandleId, Host, Schema) ->
 %%% Internal helpers
 %%%===================================================================
 
-%%--------------------------------------------------------------------
 %% @private
-%% @doc
-%% Derives the base URL (https://host[:port]) from the Cowboy request.
-%% Reads the host from the request rather than from the Onezone config
+%% Converts a signposting tuple to a {Rel, LinksetEntry} pair for JSON grouping.
+-spec signposting_tuple_to_linkset_entry(
+    {binary(), binary()} |
+    {binary(), binary(), binary()} |
+    {binary(), binary(), binary(), binary() | undefined}
+) -> {binary(), map()}.
+signposting_tuple_to_linkset_entry({Rel, Href}) ->
+    {Rel, #{<<"href">> => Href}};
+signposting_tuple_to_linkset_entry({Rel, Href, Mime}) ->
+    {Rel, #{<<"href">> => Href, <<"type">> => Mime}};
+signposting_tuple_to_linkset_entry({Rel, Href, Mime, undefined}) ->
+    {Rel, #{<<"href">> => Href, <<"type">> => Mime}};
+signposting_tuple_to_linkset_entry({Rel, Href, Mime, Profile}) ->
+    {Rel, #{<<"href">> => Href, <<"type">> => Mime, <<"profile">> => Profile}}.%% Reads the host from the request rather than from the Onezone config
 %% so that signposting URLs match the address the client actually used
 %% (important in dev environments and behind reverse proxies).
 %% Port 443 is omitted as it is the default for HTTPS.

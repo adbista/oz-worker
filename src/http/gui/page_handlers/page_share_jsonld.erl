@@ -47,23 +47,6 @@ handle(<<"GET">>, Req) ->
         cowboy_req:reply(?HTTP_500_INTERNAL_SERVER_ERROR, #{
             ?HDR_CONTENT_TYPE => <<"text/plain">>
         }, <<"Internal server error">>, Req)
-    end;
-
-handle(<<"HEAD">>, Req) ->
-    ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
-    try
-        case share_logic:get_public_data(?ROOT, ShareId) of
-            {ok, _ShareData} ->
-                cowboy_req:reply(?HTTP_200_OK, #{
-                    ?HDR_CONTENT_TYPE => ?CONTENT_TYPE_JSONLD,
-                    <<"cache-control">> => <<"public, max-age=3600">>
-                }, Req);
-            {error, _} ->
-                cowboy_req:reply(?HTTP_404_NOT_FOUND, Req)
-        end
-    catch Class:Reason:Stacktrace ->
-        ?debug_exception("Error while serving share JSON-LD HEAD", Class, Reason, Stacktrace),
-        cowboy_req:reply(?HTTP_500_INTERNAL_SERVER_ERROR, Req)
     end.
 
 %%--------------------------------------------------------------------
@@ -80,11 +63,11 @@ handle(<<"HEAD">>, Req) ->
 %%--------------------------------------------------------------------
 -spec build_manifest_jsonld(od_share:id(), map(), cowboy_req:req()) -> binary().
 build_manifest_jsonld(ShareId, ShareData, Req) ->
-    LandingUrl  = share_signposting_api:build_landing_url(ShareId, Req),
+    LandingUrl  = handle_signposting:build_landing_url(ShareId, Req),
     Name        = maps:get(<<"name">>,        ShareData, <<"">>),
     Description = maps:get(<<"description">>, ShareData, <<"">>),
 
-    CiteAs = case share_signposting_api:build_cite_as_data(ShareData) of
+    CiteAs = case handle_signposting:build_cite_as_data(ShareData) of
         [{<<"cite-as">>, Pid}] -> Pid;
         []                     -> undefined
     end,
@@ -125,47 +108,22 @@ build_manifest_jsonld(ShareId, ShareData, Req) ->
             <<"name">>  => PublisherName
         }}
     end,
-    json_utils:encode(M4, [pretty]).
+    M5 = case handle_signposting:build_content_url(ShareId, Req) of
+        undefined  -> M4;
+        ContentUrl -> M4#{<<"distribution">> => #{
+            <<"@type">>          => <<"DataDownload">>,
+            <<"contentUrl">>     => ContentUrl,
+            <<"encodingFormat">> => <<"application/x-tar">>
+        }}
+    end,
+    json_utils:encode(M5, [pretty]).
 
 
 %%%===================================================================
 %%% Internal functions
 %%%===================================================================
 
-%%--------------------------------------------------------------------
 %% @private
-%% @doc
-%% Resolves publisher name.
-%% Preference order: space.organization_name, then Onezone name, then "Onedata".
-%% @end
-%%--------------------------------------------------------------------
 -spec resolve_publisher_name(map()) -> binary() | undefined.
-resolve_publisher_name(ShareData) ->
-    SpaceId = maps:get(<<"spaceId">>, ShareData, undefined),
-    FromSpace = case SpaceId of
-        undefined -> undefined;
-        _ ->
-            case od_space:get(SpaceId) of
-                {ok, #document{value = #od_space{organization_name = OrgName}}} ->
-                    normalize_name(OrgName);
-                _ ->
-                    undefined
-            end
-    end,
-    case FromSpace of
-        undefined ->
-            case normalize_name(oz_worker:get_name()) of
-                undefined -> <<"Onedata">>;
-                Name      -> Name
-            end;
-        _ ->
-            FromSpace
-    end.
-
-
-%% @private
--spec normalize_name(binary() | list() | undefined) -> binary() | undefined.
-normalize_name(undefined)              -> undefined;
-normalize_name(<<>>)                   -> undefined;
-normalize_name(N) when is_list(N)      -> normalize_name(list_to_binary(N));
-normalize_name(N) when is_binary(N)    -> N.
+resolve_publisher_name(_ShareData) ->
+    oz_worker:get_name().

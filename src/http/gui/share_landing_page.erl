@@ -28,22 +28,24 @@
 %%--------------------------------------------------------------------
 %% @doc
 %% Builds the HTML landing page. GuiUrl is the JS redirect target.
-%% When LinksetUrl or JsonLd are undefined those blocks are omitted.
+%% LinksetUrl is the absolute URL of the linkset document injected as
+%% <link rel="linkset"> in <head>.
+%% When JsonLd is undefined the JSON-LD script block is omitted.
 %% @end
 %%--------------------------------------------------------------------
 -spec build(
     GuiUrl     :: binary(),
-    LinksetUrl :: binary() | undefined,
-    JsonLd     :: binary() | undefined
+    JsonLd     :: binary() | undefined,
+    LinksetUrl :: binary()
 ) -> iodata().
-build(GuiUrl, LinksetUrl, JsonLd) ->
+build(GuiUrl, JsonLd, LinksetUrl) ->
     GuiStaticRoot = list_to_binary(oz_worker:get_env(gui_static_root)),
     GuiRelPath = gui_static:oz_worker_gui_path(<<"/index.html">>),
-    ?debug("share_landing_page: building landing page for GUI URL ~p, linkset ~p, JSON-LD ~p",
-           [GuiUrl, LinksetUrl, JsonLd]),
+    ?debug("share_landing_page: building landing page for GUI URL ~p, JSON-LD ~p",
+           [GuiUrl, JsonLd]),
     case file:read_file(<<GuiStaticRoot/binary, GuiRelPath/binary>>) of
         {ok, IndexHtml} ->
-            inject_into_head(IndexHtml, GuiUrl, LinksetUrl, JsonLd);
+            inject_into_head(IndexHtml, GuiUrl, JsonLd, LinksetUrl);
         {error, Reason} ->
             error({cannot_read_index_html, Reason})
     end.
@@ -54,16 +56,18 @@ build(GuiUrl, LinksetUrl, JsonLd) ->
 
 %% @private
 -spec inject_into_head(
-    binary(), binary(), binary() | undefined, binary() | undefined
+    binary(), binary(), binary() | undefined, binary()
 ) -> iodata().
-inject_into_head(IndexHtml, GuiUrl, LinksetUrl, JsonLd) ->
+inject_into_head(IndexHtml, GuiUrl, JsonLd, LinksetUrl) ->
     case binary:split(IndexHtml, <<"</head>">>) of
         [BeforeEndHead, AfterEndHead] ->
             [
                 BeforeEndHead,
-                linkset_link_tag(LinksetUrl),
-                <<"  <meta http-equiv=\"refresh\" content=\"0; url=">>,
-                html_escape(GuiUrl), <<"\">\n">>,
+                <<"  <link rel=\"linkset\" href=\"">>, html_escape(LinksetUrl),
+                <<"\" type=\"application/linkset+json\">\n">>,
+                <<"  <meta http-equiv=\"refresh\" content=\"0; url=\"">>,
+                html_escape(GuiUrl), <<"\">">>,
+
                 jsonld_script_tag(JsonLd),
                 <<"  <script>\n">>,
                 <<"    window.addEventListener(\"DOMContentLoaded\", function() {\n">>,
@@ -76,14 +80,6 @@ inject_into_head(IndexHtml, GuiUrl, LinksetUrl, JsonLd) ->
         _ ->
             error(head_tag_not_found_in_index_html)
     end.
-
-%% @private
--spec linkset_link_tag(binary() | undefined) -> iodata().
-linkset_link_tag(undefined) ->
-    [];
-linkset_link_tag(LinksetUrl) ->
-    [<<"  <link rel=\"linkset\" href=\"">>, html_escape(LinksetUrl),
-     <<"\" type=\"application/linkset+json\">\n">>].
 
 %% @private
 %% Renders the Schema.org JSON-LD <script> block; omitted when undefined.

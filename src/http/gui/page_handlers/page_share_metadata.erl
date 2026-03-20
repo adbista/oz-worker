@@ -63,63 +63,33 @@ handle(<<"GET">>, Req) ->
         cowboy_req:reply(?HTTP_500_INTERNAL_SERVER_ERROR, #{
             ?HDR_CONTENT_TYPE => <<"text/plain">>
         }, <<"Internal server error">>, Req)
-    end;
-
-handle(<<"HEAD">>, Req) ->
-    handle(<<"GET">>, Req).
-
+    end.
 
 %%%===================================================================
 %%% Internal functions
 %%%===================================================================
 
-%%--------------------------------------------------------------------
 %% @private
-%% @doc
-%% Retrieves metadata XML for the share's handle in the requested format.
-%% @end
-%%--------------------------------------------------------------------
 -spec get_share_metadata_xml(od_share:id(), binary()) ->
-    {ok, binary(), binary()} | {error, term()}.
+    {ok, binary(), binary()} | {error, not_found | format_mismatch}.
 get_share_metadata_xml(ShareId, RequestedFormat) ->
     case share_logic:get_public_data(?ROOT, ShareId) of
+        {error, _} ->
+            {error, not_found};
         {ok, ShareData} ->
-            case maps:get(<<"handleId">>, ShareData, undefined) of
-                undefined ->
+            HandleId = maps:get(<<"handleId">>, ShareData, undefined),
+            case handle_logic:get_public_data(?ROOT, HandleId) of
+                {error, _} ->
                     {error, not_found};
-                HandleId ->
-                    get_handle_metadata(HandleId, RequestedFormat)
-            end;
-        {error, _} = Error ->
-            Error
-    end.
-
-%%--------------------------------------------------------------------
-%% @private
-%% @doc
-%% Retrieves XML metadata from a handle, checking the format matches.
-%% @end
-%%--------------------------------------------------------------------
--spec get_handle_metadata(od_handle:id(), binary()) ->
-    {ok, binary(), binary()} | {error, term()}.
-get_handle_metadata(HandleId, RequestedFormat) ->
-    case handle_logic:get_public_data(?ROOT, HandleId) of
-        {ok, HandleData} ->
-            MetadataSchema = maps:get(<<"metadataSchema">>, HandleData, <<"datacite">>),
-            case share_signposting_api:metadata_format_matches_schema(RequestedFormat, MetadataSchema) of
-                false ->
-                    ?debug("Metadata format mismatch: requested ~p but handle has ~p",
-                           [RequestedFormat, MetadataSchema]),
-                    {error, format_mismatch};
-                true ->
-                    case maps:get(<<"metadata">>, HandleData, undefined) of
-                        undefined ->
-                            {error, not_found};
-                        RawMetadata ->
-                            ContentType = share_signposting_api:schema_to_content_type(MetadataSchema),
+                {ok, HandleData} ->
+                    MetadataSchema = maps:get(<<"metadataSchema">>, HandleData, <<"datacite">>),
+                    case handle_metadata_schema:format_matches_schema(RequestedFormat, MetadataSchema) of
+                        false ->
+                            {error, format_mismatch};
+                        true ->
+                            RawMetadata = maps:get(<<"metadata">>, HandleData),
+                            ContentType = handle_metadata_schema:schema_to_content_type(MetadataSchema),
                             {ok, RawMetadata, ContentType}
                     end
-            end;
-        {error, _} = Error ->
-            Error
+            end
     end.
