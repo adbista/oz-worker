@@ -1,3 +1,16 @@
+%%%-------------------------------------------------------------------
+%%% @author Adam Bista
+%%% @copyright (C) 2026 ACK CYFRONET AGH
+%%% This software is released under the MIT license
+%%% cited in 'LICENSE.txt'.
+%%% @end
+%%%-------------------------------------------------------------------
+%%% @doc
+%%% Dynamic page handler for the Schema.org JSON-LD manifest endpoint
+%%% at /share/:share_id/manifest.jsonld.
+%%% Also exposes build_manifest_jsonld/3 for use by page_public_share.
+%%% @end
+%%%-------------------------------------------------------------------
 -module(page_share_jsonld).
 -author("Adam Bista").
 
@@ -55,9 +68,104 @@ handle(<<"HEAD">>, Req) ->
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Builds the JSON-LD manifest for a share using Schema.org fields.
+%% Builds the Schema.org JSON-LD manifest for a share.
+%%
+%% Produces a Dataset / AboutPage JSON-LD document anchored at the
+%% canonical landing page URL.  When a PID/DOI is available it is used
+%% as @id and also exposed as the "identifier" property.
+%%
+%% Returns a pretty-printed JSON binary suitable for embedding inside
+%% <script type="application/ld+json"> in the landing page HTML.
 %% @end
 %%--------------------------------------------------------------------
 -spec build_manifest_jsonld(od_share:id(), map(), cowboy_req:req()) -> binary().
 build_manifest_jsonld(ShareId, ShareData, Req) ->
-    share_signposting_api:build_jsonld(ShareId, ShareData, Req).
+    LandingUrl  = share_signposting_api:build_landing_url(ShareId, Req),
+    Name        = maps:get(<<"name">>,        ShareData, <<"">>),
+    Description = maps:get(<<"description">>, ShareData, <<"">>),
+
+    CiteAs = case share_signposting_api:build_cite_as_data(ShareData) of
+        [{<<"cite-as">>, Pid}] -> Pid;
+        []                     -> undefined
+    end,
+
+    %% Prefer DOI as canonical @id; fall back to landing URL
+    Id = case CiteAs of
+        undefined -> LandingUrl;
+        _         -> CiteAs
+    end,
+
+    Base = #{
+        %% Inline @context avoids RDFLib making a network request to schema.org
+        %% during JSON-LD parsing (which causes SSL timeout in isolated environments).
+        <<"@context">> => #{<<"@vocab">> => <<"https://schema.org/">>},
+        <<"@type">>    => [<<"Dataset">>, <<"AboutPage">>],
+        <<"@id">>      => Id,
+        <<"url">>      => LandingUrl,
+        <<"name">>     => Name
+    },
+
+    M1 = case Description of
+        <<"">> -> Base;
+        D      -> Base#{<<"description">> => D}
+    end,
+    M2 = case CiteAs of
+        undefined -> M1;
+        Pid2      -> M1#{<<"identifier">> => Pid2}
+    end,
+    M3 = M2#{
+        <<"isAccessibleForFree">> => true,
+        <<"conditionsOfAccess">> => <<"Open access">>,
+        <<"license">> => <<"https://creativecommons.org/publicdomain/zero/1.0/">>
+    },
+    M4 = case resolve_publisher_name(ShareData) of
+        undefined     -> M3;
+        PublisherName -> M3#{<<"publisher">> => #{
+            <<"@type">> => <<"Organization">>,
+            <<"name">>  => PublisherName
+        }}
+    end,
+    json_utils:encode(M4, [pretty]).
+
+
+%%%===================================================================
+%%% Internal functions
+%%%===================================================================
+
+%%--------------------------------------------------------------------
+%% @private
+%% @doc
+%% Resolves publisher name.
+%% Preference order: space.organization_name, then Onezone name, then "Onedata".
+%% @end
+%%--------------------------------------------------------------------
+-spec resolve_publisher_name(map()) -> binary() | undefined.
+resolve_publisher_name(ShareData) ->
+    SpaceId = maps:get(<<"spaceId">>, ShareData, undefined),
+    FromSpace = case SpaceId of
+        undefined -> undefined;
+        _ ->
+            case od_space:get(SpaceId) of
+                {ok, #document{value = #od_space{organization_name = OrgName}}} ->
+                    normalize_name(OrgName);
+                _ ->
+                    undefined
+            end
+    end,
+    case FromSpace of
+        undefined ->
+            case normalize_name(oz_worker:get_name()) of
+                undefined -> <<"Onedata">>;
+                Name      -> Name
+            end;
+        _ ->
+            FromSpace
+    end.
+
+
+%% @private
+-spec normalize_name(binary() | list() | undefined) -> binary() | undefined.
+normalize_name(undefined)              -> undefined;
+normalize_name(<<>>)                   -> undefined;
+normalize_name(N) when is_list(N)      -> normalize_name(list_to_binary(N));
+normalize_name(N) when is_binary(N)    -> N.

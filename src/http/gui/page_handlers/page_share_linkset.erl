@@ -38,8 +38,8 @@
 %% @doc
 %% {@link dynamic_page_behaviour} callback handle/2.
 %%
-%% GET  – serves the application/linkset+json document.
-%% HEAD – same headers, no body.
+%% GET  - serves the application/linkset+json document.
+%% HEAD - same headers, no body.
 %% @end
 %%--------------------------------------------------------------------
 -spec handle(gui:method(), cowboy_req:req()) -> cowboy_req:req().

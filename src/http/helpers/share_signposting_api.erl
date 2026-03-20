@@ -9,9 +9,9 @@
 %%% Implements FAIR Signposting for Onezone public share landing pages.
 %%%
 %%% Endpoints:
-%%%   /share/:id               – HTTP 200 landing page; Link header → linkset
-%%%   /share/:id/linkset       – RFC 9264 linkset document (cite-as/type/describedby)
-%%%   /share/:id/metadata/:fmt – raw metadata XML
+%%%   /share/:id               - landing page (HTTP 200 with Link header pointing to linkset)
+%%%   /share/:id/linkset       - RFC 9264 linkset document (cite-as, type, describedby)
+%%%   /share/:id/metadata/:fmt - raw metadata XML
 %%% @end
 %%%-------------------------------------------------------------------
 -module(share_signposting_api).
@@ -28,11 +28,11 @@
     build_linkset_url/2,
     build_jsonld_url/2,
     build_linkset_json/3,
-    build_jsonld/3,
+    build_cite_as_data/1,
     build_signposting_data/3
 ]).
 
-%% Metadata format utilities – shared with page_share_metadata
+%% Metadata format utilities (shared with page_share_metadata)
 -export([
     metadata_format_to_path/1,
     schema_to_content_type/1,
@@ -85,9 +85,9 @@ build_linkset_url(ShareId, Req) ->
 %%
 %% The document contains a single link context object anchored at the
 %% canonical landing page URL, carrying:
-%%   cite-as     – PID/DOI (omitted when the share has no handle)
-%%   type        – Schema.org Dataset + AboutPage URIs
-%%   describedby – direct XML endpoint + OAI-PMH GetRecord endpoint
+%%   cite-as     - PID/DOI (omitted when the share has no handle)
+%%   type        - Schema.org Dataset and AboutPage URIs
+%%   describedby - direct XML endpoint and OAI-PMH GetRecord endpoint
 %% @end
 %%--------------------------------------------------------------------
 -spec build_linkset_json(od_share:id(), map(), cowboy_req:req()) -> binary().
@@ -130,108 +130,6 @@ build_linkset_json(ShareId, ShareData, Req) ->
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Builds the Schema.org application/ld+json script content.
-%%
-%% Produces a Dataset / AboutPage JSON-LD document anchored at the
-%% canonical landing page URL.  When a PID/DOI is available it is used
-%% as @id and also exposed as the "identifier" property.
-%%
-%% Returns a pretty-printed JSON binary suitable for embedding inside
-%% <script type="application/ld+json"> in the landing page HTML.
-%% @end
-%%--------------------------------------------------------------------
--spec build_jsonld(od_share:id(), map(), cowboy_req:req()) -> binary().
-build_jsonld(ShareId, ShareData, Req) ->
-    LandingUrl  = build_landing_url(ShareId, Req),
-    Name        = maps:get(<<"name">>,        ShareData, <<"">>),
-    Description = maps:get(<<"description">>, ShareData, <<"">>),
-
-    CiteAs = case build_cite_as_data(ShareData) of
-        [{<<"cite-as">>, Pid}] -> Pid;
-        []                     -> undefined
-    end,
-
-    %% Prefer DOI as canonical @id; fall back to landing URL
-    Id = case CiteAs of
-        undefined -> LandingUrl;
-        _         -> CiteAs
-    end,
-
-    Base = #{
-        <<"@context">> => <<"https://schema.org/">>,
-        <<"@type">>    => [<<"Dataset">>, <<"AboutPage">>],
-        <<"@id">>      => Id,
-        <<"url">>      => LandingUrl,
-        <<"name">>     => Name
-    },
-
-    M1 = case Description of
-        <<"">> -> Base;
-        D      -> Base#{<<"description">> => D}
-    end,
-    M2 = case CiteAs of
-        undefined -> M1;
-        Pid2      -> M1#{<<"identifier">> => Pid2}
-    end,
-    M3 = M2#{
-        <<"isAccessibleForFree">> => true,
-        <<"conditionsOfAccess">> => <<"Open access">>,
-        <<"license">> => <<"https://creativecommons.org/publicdomain/zero/1.0/">>
-    },
-    M4 = case resolve_publisher_name(ShareData) of
-        undefined -> M3;
-        PublisherName -> M3#{<<"publisher">> => #{
-            <<"@type">> => <<"Organization">>,
-            <<"name">> => PublisherName
-        }}
-    end,
-
-    json_utils:encode(M4, [pretty]).
-
-
-%%--------------------------------------------------------------------
-%% @private
-%% @doc
-%% Resolves publisher name for JSON-LD manifest.
-%% Preference: space.organization_name; fallback to Onezone name; otherwise "Onedata".
-%% @end
-%%--------------------------------------------------------------------
--spec resolve_publisher_name(map()) -> binary() | undefined.
-resolve_publisher_name(ShareData) ->
-    SpaceId = maps:get(<<"spaceId">>, ShareData, undefined),
-    PublisherFromSpace = case SpaceId of
-        undefined -> undefined;
-        _ -> case od_space:get(SpaceId) of
-            {ok, #document{value = #od_space{organization_name = OrgName}}} ->
-                normalize_publisher_name(OrgName);
-            _ -> undefined
-        end
-    end,
-    case PublisherFromSpace of
-        undefined -> case normalize_publisher_name(oz_worker:get_name()) of
-            undefined -> <<"Onedata">>;
-            Name -> Name
-        end;
-        _ -> PublisherFromSpace
-    end.
-
-
-%%--------------------------------------------------------------------
-%% @private
-%% @doc
-%% Normalizes publisher name, returning undefined for empty values.
-%% @end
-%%--------------------------------------------------------------------
--spec normalize_publisher_name(binary() | undefined | list()) -> binary() | undefined.
-normalize_publisher_name(undefined) -> undefined;
-normalize_publisher_name(<<>>) -> undefined;
-normalize_publisher_name(Name) when is_list(Name) -> normalize_publisher_name(list_to_binary(Name));
-normalize_publisher_name(Name) when is_binary(Name) -> Name.
-
-
-%%--------------------------------------------------------------------
-%% @private
-%% @doc
 %% Builds the absolute URL of the JSON-LD manifest endpoint.
 %% @end
 %%--------------------------------------------------------------------
@@ -240,6 +138,7 @@ build_jsonld_url(ShareId, Req) ->
     BaseUrl = build_base_url(Req),
     Path = ?SHARE_JSONLD_MANIFEST_URN(ShareId),
     <<BaseUrl/binary, Path/binary>>.
+
 %%--------------------------------------------------------------------
 %% @doc
 %% Builds signposting data as a flat list of {Rel, Href[, Type[, Profile]]} tuples.
@@ -332,7 +231,7 @@ schema_to_profiles(_) ->
 %%--------------------------------------------------------------------
 %% @doc
 %% Returns true when the URL format name matches the handle's OAI-PMH
-%% schema, resolving known aliases (dc↔oai_dc, datacite↔oai_datacite, etc.).
+%% schema, resolving known aliases (dc/oai_dc, datacite/oai_datacite, etc.).
 %% @end
 %%--------------------------------------------------------------------
 -spec metadata_format_matches_schema(binary(), binary()) -> boolean().
@@ -380,9 +279,9 @@ build_cite_as_data(ShareData) ->
 %% @private
 %% @doc
 %% Builds type link data using Schema.org URIs.
-%% Dual-typing strategy:
-%%   Dataset   – describes the content nature of the resource
-%%   AboutPage – describes the landing page nature of the resource
+%% Dual-typing:
+%%   Dataset   - content nature of the resource
+%%   AboutPage - landing page nature of the resource
 %% @end
 %%--------------------------------------------------------------------
 -spec build_type_data() -> [{binary(), binary()}].
@@ -501,19 +400,20 @@ build_describedby_for_schema(BaseUrl, ShareId, HandleId, Host, Schema) ->
 %%--------------------------------------------------------------------
 %% @private
 %% @doc
-%% Derives the origin URL (scheme://host[:port]) from the Cowboy request.
-%% Standard ports (443 for HTTPS, 80 for HTTP) are omitted.
+%% Derives the base URL (https://host[:port]) from the Cowboy request.
+%% Reads the host from the request rather than from the Onezone config
+%% so that signposting URLs match the address the client actually used
+%% (important in dev environments and behind reverse proxies).
+%% Port 443 is omitted as it is the default for HTTPS.
 %% @end
 %%--------------------------------------------------------------------
 -spec build_base_url(cowboy_req:req()) -> binary().
 build_base_url(Req) ->
-    Scheme = cowboy_req:scheme(Req),
-    Host   = cowboy_req:host(Req),
-    Port   = cowboy_req:port(Req),
-    case {Scheme, Port} of
-        {<<"https">>, 443} -> <<"https://", Host/binary>>;
-        {<<"http">>,   80} -> <<"http://",  Host/binary>>;
-        _ ->
+    Host = cowboy_req:host(Req),
+    Port = cowboy_req:port(Req),
+    case Port of
+        443 -> <<"https://", Host/binary>>;
+        _   ->
             PortBin = integer_to_binary(Port),
-            <<Scheme/binary, "://", Host/binary, ":", PortBin/binary>>
+            <<"https://", Host/binary, ":", PortBin/binary>>
     end.

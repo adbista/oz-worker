@@ -10,7 +10,7 @@
 %%%
 %%% Returns HTTP 200 with a Link: rel="linkset" header and an HTML body that
 %%% immediately redirects the browser to the GUI share page via
-%%% window.location.replace().  HTTP 200 (rather than 303) is required so that
+%%% window.location.replace(). HTTP 200 is required so that
 %%% FAIR assessment tools can read signposting headers on the canonical URL.
 %%% @end
 %%%-------------------------------------------------------------------
@@ -35,16 +35,15 @@
 %% @doc
 %% {@link dynamic_page_behaviour} callback handle/2.
 %%
-%% GET  – returns HTTP 200 with FAIR Signposting Link header and an
-%%         HTML body that redirects the browser to the GUI share page.
-%% HEAD – returns HTTP 200 with the same headers, no body.
+%% GET  - returns HTTP 200 with Link header and an HTML body that
+%%         redirects the browser to the GUI share page.
+%% HEAD - returns HTTP 200 with the same headers, no body.
 %% @end
 %%--------------------------------------------------------------------
 -spec handle(gui:method(), cowboy_req:req()) -> cowboy_req:req().
 handle(<<"GET">>, Req) ->
     ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
-    ?info("[page_public_share] GET ~s | headers: ~p",
-          [ShareId, maps:to_list(cowboy_req:headers(Req))]),
+    ?debug("[page_public_share] GET ~s", [ShareId]),
     try
         {LinkHeaders, GuiUrl, LinksetUrl, JsonLd} = build_response_info(ShareId, Req),
         HtmlBody = share_landing_page:build(GuiUrl, LinksetUrl, JsonLd),
@@ -56,18 +55,9 @@ handle(<<"GET">>, Req) ->
         cowboy_req:reply(?HTTP_400_BAD_REQUEST, Req)
     end;
 
-
-% STARY KOD:
-% handle(<<"GET">>, Req) ->
-%     ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
-%     Uri = oz_worker:get_uri(gui_static:oz_worker_gui_path(?PUBLIC_SHARE_GUI_PATH(ShareId))),
-%     cowboy_req:reply(?HTTP_303_SEE_OTHER, #{?HDR_LOCATION => Uri}, Req)
-
-
 handle(<<"HEAD">>, Req) ->
     ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
-    ?info("[page_public_share] HEAD ~s | headers: ~p",
-          [ShareId, maps:to_list(cowboy_req:headers(Req))]),
+    ?debug("[page_public_share] HEAD ~s", [ShareId]),
     try
         {LinkHeaders, _GuiUrl, _LinksetUrl, _JsonLd} = build_response_info(ShareId, Req),
         Headers = maps:put(?HDR_CONTENT_TYPE, <<"text/html; charset=utf-8">>, LinkHeaders),
@@ -101,10 +91,16 @@ build_response_info(ShareId, Req) ->
         {ok, ShareData} ->
             MetadataFormat = get_metadata_format(ShareData),
             GuiUrl         = build_gui_url(ShareId, MetadataFormat),
-            JsonLd         = page_share_jsonld:build_manifest_jsonld(ShareId, ShareData, Req),
+            JsonLd = try
+                page_share_jsonld:build_manifest_jsonld(ShareId, ShareData, Req)
+            catch Class2:Reason2:Stacktrace2 ->
+                ?debug_exception("Failed to build JSON-LD manifest for share",
+                                 Class2, Reason2, Stacktrace2),
+                undefined
+            end,
             {LinkHeaders, GuiUrl, LinksetUrl, JsonLd};
         {error, _} ->
-            {#{}, build_gui_url(ShareId, undefined), LinksetUrl, undefined}
+            {LinkHeaders, build_gui_url(ShareId, undefined), LinksetUrl, undefined}
     end.
 %%--------------------------------------------------------------------
 %% @private
