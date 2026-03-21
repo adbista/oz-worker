@@ -31,23 +31,14 @@
 % path to the publicly available endpoint for fetching public share info
 -define(PUBLIC_SHARE_REST_PATH(ShareId), <<"/shares/", ShareId/binary, "/public">>).
 
-% Endpoint serving the RFC 9264 linkset document for a share
+% Endpoint serving the linkset document for a share
 -define(SHARE_LINKSET_COWBOY_ROUTE, "/share/:share_id/linkset").
--define(SHARE_LINKSET_URN(ShareId), <<"/share/", ShareId/binary, "/linkset">>).
 
 % Endpoint serving Schema.org JSON-LD for a share (FAIR FsF-I1-01M typed link)
 -define(SHARE_JSONLD_COWBOY_ROUTE, "/share/:share_id/manifest-jsonld").
--define(SHARE_JSONLD_URN(ShareId), <<"/share/", ShareId/binary, "/manifest-jsonld">>).
 
 % Endpoint for share metadata XML (DataCite, Dublin Core, etc.)
--ifdef(SHARE_METADATA_COWBOY_ROUTE).
--undef(SHARE_METADATA_COWBOY_ROUTE).
--endif.
--ifdef(SHARE_METADATA_URN).
--undef(SHARE_METADATA_URN).
--endif.
 -define(SHARE_METADATA_COWBOY_ROUTE, "/share/:share_id/metadata/:metadata_format").
--define(SHARE_METADATA_URN(ShareId, Format), <<"/share/", ShareId/binary, "/metadata/", Format/binary>>).
 
 % Endpoint serving custom, user defined static files
 -define(CUSTOM_STATIC_GUI_PATH, "/custom/[...]").
