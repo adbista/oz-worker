@@ -25,7 +25,7 @@
 
 
 -export([
-    build_landing_link_header/2,
+    build_linkset_link_header/2,
     build_linkset_url/2,
     build_linkset_json/3,
     build_landing_url/2,
@@ -39,13 +39,14 @@
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Builds the HTTP "Link" header for the landing page response
-%% Points to the linkset document: rel="linkset".
+%% Builds the HTTP "Link" header map pointing to the linkset document.
+%% Suitable for merging directly into a Cowboy response headers map.
+%% Used by landing page, metadata, and JSON-LD endpoints.
 %% @end
 %%--------------------------------------------------------------------
--spec build_landing_link_header(od_share:id(), cowboy_req:req()) ->
+-spec build_linkset_link_header(od_share:id(), cowboy_req:req()) ->
     #{binary() => binary()}.
-build_landing_link_header(ShareId, Req) ->
+build_linkset_link_header(ShareId, Req) ->
     LinksetUrl = build_linkset_url(ShareId, Req),
     #{<<"link">> => <<"<", LinksetUrl/binary, ">; rel=\"linkset\"; type=\"application/linkset+json\"">>}.
 
