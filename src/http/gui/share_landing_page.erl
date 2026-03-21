@@ -41,8 +41,6 @@
 build(GuiUrl, JsonLd, LinksetUrl) ->
     GuiStaticRoot = list_to_binary(oz_worker:get_env(gui_static_root)),
     GuiRelPath = gui_static:oz_worker_gui_path(<<"/index.html">>),
-    ?debug("share_landing_page: building landing page for GUI URL ~p, JSON-LD ~p",
-           [GuiUrl, JsonLd]),
     case file:read_file(<<GuiStaticRoot/binary, GuiRelPath/binary>>) of
         {ok, IndexHtml} ->
             inject_into_head(IndexHtml, GuiUrl, JsonLd, LinksetUrl);
@@ -60,9 +58,9 @@ build(GuiUrl, JsonLd, LinksetUrl) ->
 ) -> iodata().
 inject_into_head(IndexHtml, GuiUrl, JsonLd, LinksetUrl) ->
     case binary:split(IndexHtml, <<"</head>">>) of
-        [BeforeEndHead, AfterEndHead] ->
+        [BeforeHead, AfterHead] ->
             [
-                BeforeEndHead,
+                BeforeHead,
                 <<"  <link rel=\"linkset\" href=\"">>, html_escape(LinksetUrl),
                 <<"\" type=\"application/linkset+json\">\n">>,
                 <<"  <meta http-equiv=\"refresh\" content=\"0; url=\"">>,
@@ -75,7 +73,7 @@ inject_into_head(IndexHtml, GuiUrl, JsonLd, LinksetUrl) ->
                 <<"    });\n">>,
                 <<"  </script>\n">>,
                 <<"</head>">>,
-                AfterEndHead
+                AfterHead
             ];
         _ ->
             error(head_tag_not_found_in_index_html)

@@ -35,16 +35,20 @@
 %% @end
 %%--------------------------------------------------------------------
 -spec handle(gui:method(), cowboy_req:req()) -> cowboy_req:req().
+handle(<<"HEAD">>, Req) -> handle(<<"GET">>, Req);
 handle(<<"GET">>, Req) ->
     ShareId        = cowboy_req:binding(?SHARE_ID_BINDING, Req),
     MetadataFormat = cowboy_req:binding(metadata_format, Req),
     try
-        case get_share_metadata_xml(ShareId, MetadataFormat) of
-            {ok, XmlContent, ContentType} ->
-                cowboy_req:reply(?HTTP_200_OK, #{
-                    ?HDR_CONTENT_TYPE => ContentType,
-                    <<"cache-control">> => <<"public, max-age=3600">>
-                }, XmlContent, Req);
+        case get_share_metadata(ShareId, MetadataFormat) of
+            {ok, XmlContent, ContentType, Profile} ->
+                Headers0 = #{?HDR_CONTENT_TYPE => ContentType,
+                             <<"cache-control">> => <<"public, max-age=3600">>},
+                Headers = case Profile of
+                    undefined -> Headers0;
+                    _         -> Headers0#{<<"link">> => <<"<", Profile/binary, ">; rel=\"profile\"">>}
+                end,
+                cowboy_req:reply(?HTTP_200_OK, Headers, XmlContent, Req);
             {error, not_found} ->
                 cowboy_req:reply(?HTTP_404_NOT_FOUND, #{
                     ?HDR_CONTENT_TYPE => <<"text/plain">>
@@ -69,27 +73,40 @@ handle(<<"GET">>, Req) ->
 %%% Internal functions
 %%%===================================================================
 
-%% @private
--spec get_share_metadata_xml(od_share:id(), binary()) ->
-    {ok, binary(), binary()} | {error, not_found | format_mismatch}.
-get_share_metadata_xml(ShareId, RequestedFormat) ->
+%% Fetches raw metadata XML for a share, identified by the URL format name
+%% (e.g. "dc", "datacite", "edm", "openaire"). Returns {ok, XmlBinary, ContentType}
+%% or an error when the share/handle does not exist or the format does not match.
+-spec get_share_metadata(od_share:id(), binary()) ->
+    {ok, XmlContent :: binary(), ContentType :: binary(), Profile :: binary() | undefined}
+    | {error, not_found | format_mismatch}.
+get_share_metadata(ShareId, RequestedFormat) ->
     case share_logic:get_public_data(?ROOT, ShareId) of
         {error, _} ->
             {error, not_found};
         {ok, ShareData} ->
-            HandleId = maps:get(<<"handleId">>, ShareData, undefined),
-            case handle_logic:get_public_data(?ROOT, HandleId) of
-                {error, _} ->
+            case maps:get(<<"handleId">>, ShareData, undefined) of
+                undefined ->
+                    %% share has no handle → no structured metadata available
                     {error, not_found};
-                {ok, HandleData} ->
-                    MetadataSchema = maps:get(<<"metadataSchema">>, HandleData, <<"datacite">>),
-                    case handle_metadata_schema:format_matches_schema(RequestedFormat, MetadataSchema) of
-                        false ->
-                            {error, format_mismatch};
-                        true ->
-                            RawMetadata = maps:get(<<"metadata">>, HandleData),
-                            ContentType = handle_metadata_schema:schema_to_content_type(MetadataSchema),
-                            {ok, RawMetadata, ContentType}
+                HandleId ->
+                    case handle_logic:get_public_data(?ROOT, HandleId) of
+                        {error, _} ->
+                            {error, not_found};
+                        {ok, HandleData} ->
+                            case maps:get(<<"metadataSchema">>, HandleData, undefined) of
+                                undefined ->
+                                    {error, not_found};
+                                MetadataSchema ->
+                                    case handle_metadata_schema:format_matches_schema(RequestedFormat, MetadataSchema) of
+                                        false ->
+                                            {error, format_mismatch};
+                                        true ->
+                                            RawMetadata = maps:get(<<"metadata">>, HandleData),
+                                            ContentType = handle_metadata_schema:schema_to_content_type(MetadataSchema),
+                                            {DirectProfile, _OaiProfile} = handle_metadata_schema:schema_to_profiles(MetadataSchema),
+                                            {ok, RawMetadata, ContentType, DirectProfile}
+                                    end
+                            end
                     end
             end
     end.

@@ -35,9 +35,9 @@
 -define(SHARE_LINKSET_COWBOY_ROUTE, "/share/:share_id/linkset").
 -define(SHARE_LINKSET_URN(ShareId), <<"/share/", ShareId/binary, "/linkset">>).
 
--define(SHARE_JSONLD_COWBOY_ROUTE, "/share/:share_id/manifest.jsonld").
--define(SHARE_JSONLD_MANIFEST_COWBOY_ROUTE, "/share/:share_id/metadata/manifest-jsonld").
--define(SHARE_JSONLD_MANIFEST_URN(ShareId), <<"/share/", ShareId/binary, "/metadata/manifest-jsonld">>).
+% Endpoint serving Schema.org JSON-LD for a share (FAIR FsF-I1-01M typed link)
+-define(SHARE_JSONLD_COWBOY_ROUTE, "/share/:share_id/manifest-jsonld").
+-define(SHARE_JSONLD_URN(ShareId), <<"/share/", ShareId/binary, "/manifest-jsonld">>).
 
 % Endpoint for share metadata XML (DataCite, Dublin Core, etc.)
 -ifdef(SHARE_METADATA_COWBOY_ROUTE).

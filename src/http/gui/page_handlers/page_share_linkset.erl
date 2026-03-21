@@ -24,6 +24,7 @@
 -export([handle/2]).
 
 -spec handle(gui:method(), cowboy_req:req()) -> cowboy_req:req().
+handle(<<"HEAD">>, Req) -> handle(<<"GET">>, Req);
 handle(<<"GET">>, Req) ->
     ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
     try

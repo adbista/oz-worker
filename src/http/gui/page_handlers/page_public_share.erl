@@ -39,9 +39,9 @@
 %% @end
 %%--------------------------------------------------------------------
 -spec handle(gui:method(), cowboy_req:req()) -> cowboy_req:req().
+handle(<<"HEAD">>, Req) -> handle(<<"GET">>, Req);
 handle(<<"GET">>, Req) ->
     ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
-    ?debug("[page_public_share] GET ~s", [ShareId]),
     try
         {GuiUrl, JsonLd, LinksetUrl} = build_response_info(ShareId, Req),
         HtmlBody = share_landing_page:build(GuiUrl, JsonLd, LinksetUrl),
@@ -53,9 +53,6 @@ handle(<<"GET">>, Req) ->
         cowboy_req:reply(?HTTP_400_BAD_REQUEST, Req)
     end.
 
-%%%===================================================================
-%%% Internal functions
-%%%===================================================================
 
 %%--------------------------------------------------------------------
 %% @private
@@ -74,9 +71,9 @@ build_response_info(ShareId, Req) ->
     case share_logic:get_public_data(?ROOT, ShareId) of
         {ok, ShareData} ->
             JsonLd = try
-                page_share_jsonld:build_manifest_jsonld(ShareId, ShareData, Req)
+                handle_web_discovery:build_jsonld(ShareId, ShareData, Req)
             catch Class2:Reason2:Stacktrace2 ->
-                ?debug_exception("Failed to build JSON-LD manifest for share",
+                ?debug_exception("Failed to build web discovery JSON-LD for share",
                                  Class2, Reason2, Stacktrace2),
                 undefined
             end,
@@ -93,5 +90,4 @@ build_response_info(ShareId, Req) ->
 -spec build_gui_url(od_share:id()) -> binary().
 build_gui_url(ShareId) ->
     oz_worker:get_uri(gui_static:oz_worker_gui_path(?PUBLIC_SHARE_GUI_PATH(ShareId))).
-
 

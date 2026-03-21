@@ -29,14 +29,17 @@
     format_matches_schema/2
 ]).
 
+%% Canonical representation after stripping oai_ prefix aliases.
+-type normalized() :: dc | datacite | edm | openaire.
+-export_type([normalized/0]).
+
 %%%===================================================================
 %%% API
 %%%===================================================================
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Returns the URL-friendly metadata format path segment for the
-%% share's handle schema, or undefined when the share has no handle.
+%% Returns the metadata format path segment for the share's handle schema
 %% @end
 %%--------------------------------------------------------------------
 -spec get_metadata_format(ShareData :: map()) -> binary() | undefined.
@@ -57,72 +60,95 @@ get_metadata_format(ShareData) ->
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Maps OAI-PMH metadata schema identifiers to URL-friendly path
-%% segments used in /share/:id/metadata/:format endpoints.
-%% Falls back to "dc" for unknown schemas.
+%% Maps a metadata schema binary  to the
+%% URL path segment used in /share/:id/metadata/:format endpoints.
 %% @end
 %%--------------------------------------------------------------------
--spec format_to_path(binary()) -> binary().
-format_to_path(<<"oai_dc">>)       -> <<"dc">>;
-format_to_path(<<"edm">>)          -> <<"edm">>;
-format_to_path(<<"datacite">>)     -> <<"datacite">>;
-format_to_path(<<"oai_openaire">>) -> <<"openaire">>;
-format_to_path(_)                  -> <<"dc">>.
+-spec format_to_path(binary()) -> binary() | undefined.
+format_to_path(Schema) ->
+    case normalize(Schema) of
+        dc -> <<"dc">>;
+        datacite -> <<"datacite">>;
+        edm -> <<"edm">>;
+        openaire -> <<"openaire">>;
+        undefined -> undefined
+    end.
 
 %%--------------------------------------------------------------------
 %% @doc
 %% Returns the MIME Content-Type for a metadata schema.
-%% EDM (Europeana Data Model) uses RDF/XML; all others use plain XML.
-%% Note: no charset suffix — XML defaults to UTF-8 per RFC 7303.
+%% EDM uses RDF/XML, DataCite has its own vendor type, others use XML.
+%% Returns undefined for unrecognized schemas.
 %% @end
 %%--------------------------------------------------------------------
--spec schema_to_content_type(binary()) -> binary().
-schema_to_content_type(<<"edm">>)      -> <<"application/rdf+xml">>;
-schema_to_content_type(<<"datacite">>) -> <<"application/vnd.datacite.datacite+xml">>;
-schema_to_content_type(_)              -> <<"application/xml">>.
+-spec schema_to_content_type(binary()) -> binary() | undefined.
+schema_to_content_type(Schema) ->
+    case normalize(Schema) of
+        dc -> <<"application/xml">>;
+        datacite -> <<"application/vnd.datacite.datacite+xml">>;
+        edm -> <<"application/rdf+xml">>;
+        openaire -> <<"application/xml">>;
+        undefined -> undefined
+    end.
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Returns {DirectProfile, OaiProfile} URIs for the "profile" attribute
-%% of signposting describedby links.
-%% oai_dc has distinct profiles for its two endpoints;
-%% all other schemas return the same profile for both.
+%% Returns {DirectProfile, OaiProfile} — signposting "profile" URIs
+%% for the /share/:id/metadata/:format and OAI-PMH describedby links.
+%% Dublin Core has distinct profiles for the two endpoints; others share one.
 %% @end
 %%--------------------------------------------------------------------
 -spec schema_to_profiles(binary()) ->
     {binary() | undefined, binary() | undefined}.
-schema_to_profiles(<<"oai_dc">>) ->
-    {<<"http://purl.org/dc/elements/1.1/">>,
-     <<"http://www.openarchives.org/OAI/2.0/oai_dc/">>};
-schema_to_profiles(<<"oai_datacite">>) ->
-    P = <<"http://datacite.org/schema/kernel-4">>,
-    {P, P};
-schema_to_profiles(<<"datacite">>) ->
-    P = <<"http://datacite.org/schema/kernel-4">>,
-    {P, P};
-schema_to_profiles(<<"oai_openaire">>) ->
-    P = <<"http://namespace.openaire.eu/schema/oaire/">>,
-    {P, P};
-schema_to_profiles(<<"edm">>) ->
-    P = <<"http://www.europeana.eu/schemas/edm/">>,
-    {P, P};
-schema_to_profiles(_) ->
-    {undefined, undefined}.
+schema_to_profiles(Schema) ->
+    case normalize(Schema) of
+        dc ->
+            {<<"http://purl.org/dc/elements/1.1/">>,
+             <<"http://www.openarchives.org/OAI/2.0/oai_dc/">>}; % source: https://www.openarchives.org/OAI/2.0/oai_dc.xsd
+        datacite ->
+            P = <<"http://datacite.org/schema/kernel-4">>,
+            {P, P}; % source: https://schema.datacite.org/meta/kernel-4/metadata.xsd
+        openaire ->
+            P = <<"http://namespace.openaire.eu/schema/oaire/">>, % source: https://www.openaire.eu/schema/repo-lit/4.0/oaire.xsd
+            {P, P};
+        edm ->
+            P = <<"http://www.europeana.eu/schemas/edm/">>, % source: https://pro.europeana.eu/files/Europeana_Professional/Share_your_data/Technical_requirements/EDM_Documentation/EDM_Definition_v5.2.7_042016.pdf
+            {P, P};
+        undefined ->
+            {undefined, undefined}
+    end.
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Returns true when the URL format name matches the handle's OAI-PMH
-%% schema, resolving known aliases (dc/oai_dc, datacite/oai_datacite, etc.).
+%% Returns true when the URL format name (e.g. "dc", "datacite") matches
+%% the handle's stored metadata schema (e.g. "oai_dc", "oai_datacite").
 %% @end
 %%--------------------------------------------------------------------
 -spec format_matches_schema(Format :: binary(), Schema :: binary()) -> boolean().
 format_matches_schema(Format, Schema) ->
-    case {Format, Schema} of
-        {<<"dc">>,       <<"oai_dc">>}       -> true;
-        {<<"edm">>,      <<"edm">>}          -> true;
-        {<<"datacite">>, <<"datacite">>}     -> true;
-        {<<"datacite">>, <<"oai_datacite">>} -> true;
-        {<<"openaire">>, <<"oai_openaire">>} -> true;
-        {F, F}                               -> true;
-        _                                    -> false
+    case {normalize(Format), normalize(Schema)} of
+        {Same, Same} when Same =/= undefined -> true;
+        _ -> false
     end.
+
+%%%===================================================================
+%%% Internal functions
+%%%===================================================================
+
+%%--------------------------------------------------------------------
+%% @private
+%% @doc
+%% Single source of truth for schema identity. Maps every known binary
+%% to a canonical atom, regardless of whether it came from:
+%%   - the DB (metadataSchema field):  oai_dc | oai_datacite | oai_openaire | edm
+%%   - OAI-PMH prefix: oai_dc | oai_datacite | datacite | oai_openaire | edm
+%%--------------------------------------------------------------------
+-spec normalize(binary()) -> normalized() | undefined.
+normalize(<<"oai_dc">>) -> dc;
+normalize(<<"dc">>) -> dc;
+normalize(<<"oai_datacite">>) -> datacite;
+normalize(<<"datacite">>) -> datacite;
+normalize(<<"edm">>) -> edm;
+normalize(<<"oai_openaire">>) -> openaire;
+normalize(<<"openaire">>) -> openaire;
+normalize(_) -> undefined.
