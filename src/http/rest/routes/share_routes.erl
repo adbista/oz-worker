@@ -61,9 +61,13 @@ routes() -> [
     }},
     %% Get shared file or directory data
     %% This operation does not require any specific privileges.
+    %% NOTE: this endpoint only redirects to a suitable Oneprovider; the produces
+    %% list must cover all content types that the target provider may serve so that
+    %% Cowboy's content negotiation does not reject the request with 406.
     {<<"/shares/data/:file_id/[...]">>, #rest_req{
         method = 'GET',
-        produces = [<<"application/json">>],
+        produces = [<<"application/json">>, <<"application/ld+json">>,
+                    <<"application/linkset+json">>],
         b_gri = #b_gri{type = od_share, id = undefined, aspect = {shared_data, ?BINDING(file_id)}, scope = public}
     }}
 ].

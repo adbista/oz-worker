@@ -84,8 +84,18 @@ handle_unsafe(Req) ->
 
     case Result of
         {ok, ProviderId} ->
+            TargetUrl = build_provider_rest_endpoint(ProviderId, ObjectId, Req),
+            UserAgent = cowboy_req:header(<<"user-agent">>, Req, <<"undefined">>),
+            AcceptHeader = cowboy_req:header(<<"accept">>, Req, <<"not set">>),
+            RequestPath = cowboy_req:path(Req),
+            ?warning("Private data redirect:~n"
+                "  Request path: ~s~n"
+                "  User-Agent: ~s~n"
+                "  Accept header: ~s~n"
+                "  Redirect target: ~s",
+                [RequestPath, UserAgent, AcceptHeader, TargetUrl]),
             cowboy_req:reply(?HTTP_307_TEMPORARY_REDIRECT, #{
-                ?HDR_LOCATION => build_provider_rest_endpoint(ProviderId, ObjectId, Req)
+                ?HDR_LOCATION => TargetUrl
             }, <<>>, Req);
         {error, _} = Error ->
             reply_with_error(Error, Req)

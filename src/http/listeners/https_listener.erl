@@ -139,7 +139,8 @@ gui_config() ->
         {?GUI_CONTEXT_PATH, [<<"GET">>], page_gui_context},
         {?GUI_PREAUTHORIZE_PATH, [<<"POST">>], page_gui_preauthorize},
         {?CONFIGURATION_PATH, [<<"GET">>], page_configuration},
-        {?SHARE_LINKSET_COWBOY_ROUTE, [<<"GET">>, <<"HEAD">>], page_share_linkset},
+        %% NOTE: linkset endpoint moved to oneprovider, served via shares/data redirect
+        %% {?SHARE_LINKSET_COWBOY_ROUTE, [<<"GET">>, <<"HEAD">>], page_share_linkset},
         {?SHARE_JSONLD_COWBOY_ROUTE,  [<<"GET">>, <<"HEAD">>], page_share_jsonld},
         {?SHARE_METADATA_COWBOY_ROUTE, [<<"GET">>, <<"HEAD">>], page_share_metadata},
         {?PUBLIC_SHARE_COWBOY_ROUTE, [<<"GET">>, <<"HEAD">>], page_public_share},

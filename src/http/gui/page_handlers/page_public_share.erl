@@ -45,10 +45,11 @@ handle(<<"GET">>, Req) ->
     try
         {GuiUrl, JsonLd, LinksetUrl} = build_response_info(ShareId, Req),
         HtmlBody = share_landing_page:build(GuiUrl, JsonLd, LinksetUrl),
-        Headers  = maps:merge(
-            #{?HDR_CONTENT_TYPE => <<"text/html; charset=utf-8">>},
-            handle_signposting:build_linkset_link_header(ShareId, Req)
-        ),
+        LinkHeader = <<"<", LinksetUrl/binary, ">; rel=\"linkset\"; type=\"application/linkset+json\"">>,
+        Headers  = #{
+            ?HDR_CONTENT_TYPE => <<"text/html; charset=utf-8">>,
+            <<"link">> => LinkHeader
+        },
         cowboy_req:reply(?HTTP_200_OK, Headers, HtmlBody, Req)
     catch Class:Reason:Stacktrace ->
         ?debug_exception("Error while serving public share landing page",
@@ -69,7 +70,7 @@ handle(<<"GET">>, Req) ->
      JsonLd     :: binary() | undefined,
      LinksetUrl :: binary()}.
 build_response_info(ShareId, Req) ->
-    LinksetUrl = handle_signposting:build_linkset_url(ShareId, Req),
+    LinksetUrl = handle_signposting:build_linkset_redirect_url(ShareId, Req),
     GuiUrl     = build_gui_url(ShareId),
     case share_logic:get_public_data(?ROOT, ShareId) of
         {ok, ShareData} ->

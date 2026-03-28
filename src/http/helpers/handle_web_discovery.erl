@@ -19,11 +19,43 @@
 -include("datastore/oz_datastore_models.hrl").
 -include_lib("ctool/include/logging.hrl").
 
--export([build_jsonld/3]).
+-export([build_jsonld/3, build_landing_url/2, build_cite_as_data/1]).
 
 %%%===================================================================
 %%% API
 %%%===================================================================
+
+%%--------------------------------------------------------------------
+%% @doc
+%% Builds the absolute URL of the canonical landing page.
+%% @end
+%%--------------------------------------------------------------------
+-spec build_landing_url(od_share:id(), cowboy_req:req()) -> binary().
+build_landing_url(ShareId, Req) ->
+    BaseUrl = build_base_url(Req),
+    <<BaseUrl/binary, "/share/", ShareId/binary>>.
+
+%%--------------------------------------------------------------------
+%% @doc
+%% Builds cite-as link data pointing to the persistent identifier.
+%% @end
+%%--------------------------------------------------------------------
+-spec build_cite_as_data(map()) -> [{binary(), binary()}].
+build_cite_as_data(ShareData) ->
+    case maps:get(<<"handleId">>, ShareData, undefined) of
+        undefined ->
+            [];
+        HandleId ->
+            case handle_logic:get_public_data(?ROOT, HandleId) of
+                {ok, HandleData} ->
+                    case maps:get(<<"publicHandle">>, HandleData, undefined) of
+                        undefined    -> [];
+                        PublicHandle -> [{<<"cite-as">>, PublicHandle}]
+                    end;
+                _ ->
+                    []
+            end
+    end.
 
 %%--------------------------------------------------------------------
 %% @doc
@@ -39,11 +71,11 @@
 %%--------------------------------------------------------------------
 -spec build_jsonld(od_share:id(), map(), cowboy_req:req()) -> binary().
 build_jsonld(ShareId, ShareData, Req) ->
-    LandingUrl  = handle_signposting:build_landing_url(ShareId, Req),
+    LandingUrl  = build_landing_url(ShareId, Req),
     Name        = maps:get(<<"name">>,        ShareData, <<"">>),
     Description = maps:get(<<"description">>, ShareData, <<"">>),
 
-    CiteAs = case handle_signposting:build_cite_as_data(ShareData) of
+    CiteAs = case build_cite_as_data(ShareData) of
         [{<<"cite-as">>, Pid}] -> Pid;
         []                     -> undefined
     end,
@@ -88,6 +120,11 @@ build_jsonld(ShareId, ShareData, Req) ->
 %%%===================================================================
 %%% Internal functions
 %%%===================================================================
+
+%% @private
+-spec build_base_url(cowboy_req:req()) -> binary().
+build_base_url(Req) ->
+    <<"https://", (cowboy_req:host(Req))/binary>>.
 
 %% @private
 -spec resolve_publisher_name(map()) -> binary() | undefined.
