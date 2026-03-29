@@ -740,6 +740,9 @@ delete_handle_unsafe(HandleId, ShareId) ->
     share_registry:report_handle_deleted_for(ShareId, PreviousShareRecord).
 
 
+%%--------------------------------------------------------------------
+%% @private
+%% @doc
 %% @private
 -spec raw_metadata_to_revised_for_publication(
     od_handle:metadata_schema(), od_handle:raw_metadata(), od_share:id(), od_share:record()
