@@ -21,7 +21,8 @@
 
 -export([
     build_linkset_link_header/2,
-    build_linkset_redirect_url/2
+    build_linkset_redirect_url/2,
+    build_content_manifest_jsonld_redirect_url/2
 ]).
 
 %%%===================================================================
@@ -66,6 +67,35 @@ build_linkset_redirect_url(ShareId, Req) ->
             end;
         {error, _} ->
             <<BaseUrl/binary, "/share/", ShareId/binary, "/linkset">>
+    end.
+
+%%--------------------------------------------------------------------
+%% @doc
+%% Builds the content-manifest-jsonld URL that goes through the shares/data
+%% redirector to oneprovider:
+%% /api/v3/onezone/shares/data/{objectid}/content-manifest-jsonld
+%% @end
+%%--------------------------------------------------------------------
+-spec build_content_manifest_jsonld_redirect_url(od_share:id(), cowboy_req:req()) -> binary().
+build_content_manifest_jsonld_redirect_url(ShareId, Req) ->
+    BaseUrl = build_base_url(Req),
+    case od_share:get(ShareId) of
+        {ok, #document{value = #od_share{
+            space = SpaceId,
+            root_file_uuid = RootFileUuid
+        }}} ->
+            ShareGuid = file_id:pack_share_guid(RootFileUuid, SpaceId, ShareId),
+            case file_id:guid_to_objectid(ShareGuid) of
+                {ok, RootFileObjectId} ->
+                    <<BaseUrl/binary,
+                      "/api/v3/onezone/shares/data/",
+                      RootFileObjectId/binary,
+                      "/content-manifest-jsonld">>;
+                {error, _} ->
+                    <<BaseUrl/binary, "/share/", ShareId/binary, "/content-manifest-jsonld">>
+            end;
+        {error, _} ->
+            <<BaseUrl/binary, "/share/", ShareId/binary, "/content-manifest-jsonld">>
     end.
 
 %%%===================================================================

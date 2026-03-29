@@ -38,15 +38,17 @@
 
 -include("metadata/imo.hrl").
 
--export([convert/3]).
+-export([convert/4]).
 
 %%--------------------------------------------------------------------
 %% @doc
 %% Converts an #imo_record{} into a Schema.org JSON-LD map for
 %% embedding in HTML.
 %%
-%% LandingPageUrl — canonical landing page URL for this share.
-%% PublicHandle   — persistent identifier (PID), or undefined.
+%% LandingPageUrl            — canonical landing page URL for this share.
+%% PublicHandle              — persistent identifier (PID), or undefined.
+%% ContentManifestJsonLdUrl  — URL of the related content-manifest-jsonld
+%%                             document (linked via subjectOf).
 %%
 %% Zone-level information (name, URL) is read on-the-fly from
 %% oz_worker:get_name() / oz_worker:get_url().
@@ -54,8 +56,8 @@
 %% Returns a map ready for json_utils:encode/1.
 %% @end
 %%--------------------------------------------------------------------
--spec convert(#imo_record{}, binary(), undefined | binary()) -> map().
-convert(#imo_record{} = Imo, LandingPageUrl, PublicHandle) ->
+-spec convert(#imo_record{}, binary(), undefined | binary(), binary()) -> map().
+convert(#imo_record{} = Imo, LandingPageUrl, PublicHandle, ContentManifestJsonLdUrl) ->
     ZoneName = oz_worker:get_name(),
     ZoneUrl  = oz_worker:get_url(),
     Base = #{
@@ -87,6 +89,7 @@ convert(#imo_record{} = Imo, LandingPageUrl, PublicHandle) ->
         fun add_is_part_of/2,
         fun add_distribution/2,
         fun add_is_shown_at/2,
+        fun(I, M) -> add_content_manifest_subject(I, M, ContentManifestJsonLdUrl) end,
         fun(I, M) -> add_catalog_and_page(I, M, LandingPageUrl, ZoneName, ZoneUrl) end,
         fun add_access_info/2
     ],
@@ -368,6 +371,23 @@ add_is_shown_at(#imo_record{content_urls = Urls}, M) ->
         _  ->
             Pages = [#{<<"@type">> => <<"WebPage">>, <<"url">> => U} || U <- ShownAt],
             M#{<<"subjectOf">> => unwrap_single(Pages)}
+    end.
+
+%% @private — links to the related content-manifest-jsonld document via subjectOf.
+%% If subjectOf already contains isShownAt entries, the new entry is appended.
+add_content_manifest_subject(_Imo, M, ContentManifestUrl) ->
+    ManifestEntry = #{
+        <<"@id">> => ContentManifestUrl,
+        <<"@type">> => <<"CreativeWork">>,
+        <<"encodingFormat">> => <<"application/ld+json">>
+    },
+    case maps:find(<<"subjectOf">>, M) of
+        {ok, Existing} when is_list(Existing) ->
+            M#{<<"subjectOf">> => Existing ++ [ManifestEntry]};
+        {ok, Existing} when is_map(Existing) ->
+            M#{<<"subjectOf">> => [Existing, ManifestEntry]};
+        error ->
+            M#{<<"subjectOf">> => ManifestEntry}
     end.
 
 %% @private — always set: mainEntityOfPage + includedInDataCatalog.

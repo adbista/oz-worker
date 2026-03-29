@@ -10,7 +10,7 @@
 %%%
 %%% On every GET, the raw XML metadata stored in od_handle is parsed
 %%% into an IMO record and converted on-the-fly via
-%%% imo_to_manifest_jsonld:convert/3. No caching is performed.
+%%% imo_to_manifest_jsonld:convert/4. No caching is performed.
 %%%
 %%% The resulting JSON-LD is embedded in the landing page HTML inside a
 %%% <script type="application/ld+json"> block, making the share
@@ -80,12 +80,13 @@ build_cite_as_data(ShareData) ->
 -spec build_jsonld(od_share:id(), map(), cowboy_req:req()) -> binary().
 build_jsonld(ShareId, ShareData, Req) ->
     LandingUrl = build_landing_url(ShareId, Req),
+    ContentManifestUrl = handle_signposting:build_content_manifest_jsonld_redirect_url(ShareId, Req),
     HandleId = maps:get(<<"handleId">>, ShareData, undefined),
     case HandleId of
         undefined ->
-            build_minimal_jsonld(ShareData, LandingUrl);
+            build_minimal_jsonld(ShareData, LandingUrl, ContentManifestUrl);
         _ ->
-            build_jsonld_from_handle(HandleId, LandingUrl)
+            build_jsonld_from_handle(HandleId, LandingUrl, ContentManifestUrl)
     end.
 
 %%%===================================================================
@@ -94,8 +95,8 @@ build_jsonld(ShareId, ShareData, Req) ->
 
 %% @private
 %% @doc Builds JSON-LD from the od_handle record — parses raw metadata on every call.
--spec build_jsonld_from_handle(od_handle:id(), binary()) -> binary().
-build_jsonld_from_handle(HandleId, LandingUrl) ->
+-spec build_jsonld_from_handle(od_handle:id(), binary(), binary()) -> binary().
+build_jsonld_from_handle(HandleId, LandingUrl, ContentManifestUrl) ->
     case od_handle:get(HandleId) of
         {ok, #document{value = #od_handle{
             public_handle = PublicHandle,
@@ -106,7 +107,7 @@ build_jsonld_from_handle(HandleId, LandingUrl) ->
         }}} ->
             Imo0 = parse_imo(HandleId, MetadataSchema, RawMetadata),
             Imo = enrich_imo_with_handle_defaults(Imo0, Creator, CreationTime),
-            JsonLdMap = imo_to_manifest_jsonld:convert(Imo, LandingUrl, PublicHandle),
+            JsonLdMap = imo_to_manifest_jsonld:convert(Imo, LandingUrl, PublicHandle, ContentManifestUrl),
             json_utils:encode(JsonLdMap, [pretty]);
         {error, Reason} ->
             ?warning("Cannot read od_handle ~s for JSON-LD generation: ~p",
@@ -190,8 +191,8 @@ ensure_dataset_keyword(#imo_record{subjects = Subjects} = Imo) ->
 
 %% @private
 %% @doc Builds a minimal JSON-LD for shares that have no associated handle.
--spec build_minimal_jsonld(map(), binary()) -> binary().
-build_minimal_jsonld(ShareData, LandingUrl) ->
+-spec build_minimal_jsonld(map(), binary(), binary()) -> binary().
+build_minimal_jsonld(ShareData, LandingUrl, ContentManifestUrl) ->
     Name = maps:get(<<"name">>, ShareData, <<"">>),
     Description = maps:get(<<"description">>, ShareData, <<"">>),
     Base = #{
@@ -201,7 +202,12 @@ build_minimal_jsonld(ShareData, LandingUrl) ->
         <<"url">> => LandingUrl,
         <<"name">> => Name,
         <<"isAccessibleForFree">> => true,
-        <<"conditionsOfAccess">> => <<"Open access">>
+        <<"conditionsOfAccess">> => <<"Open access">>,
+        <<"subjectOf">> => #{
+            <<"@id">> => ContentManifestUrl,
+            <<"@type">> => <<"CreativeWork">>,
+            <<"encodingFormat">> => <<"application/ld+json">>
+        }
     },
     M1 = case Description of
         <<"">> -> Base;
