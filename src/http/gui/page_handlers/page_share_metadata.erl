@@ -44,7 +44,7 @@ handle(<<"GET">>, Req) ->
             {ok, XmlContent, ContentType, MetadataProfile} ->
                 Headers0 = maps:merge(
                     #{?HDR_CONTENT_TYPE => ContentType},
-                    handle_signposting:build_linkset_link_header(ShareId, Req)
+                    handle_signposting:build_linkset_link_header(ShareId)
                 ),
                 Headers = case MetadataProfile of
                     undefined ->
@@ -68,7 +68,7 @@ handle(<<"GET">>, Req) ->
                 }, <<"Failed to generate metadata">>, Req)
         end
     catch Class:Reason:Stacktrace ->
-        ?debug_exception("Error while serving share metadata", Class, Reason, Stacktrace),
+        ?debug_exception("Error while serving share metadata for ~s/~s", [ShareId, MetadataFormat], Class, Reason, Stacktrace),
         cowboy_req:reply(?HTTP_500_INTERNAL_SERVER_ERROR, #{
             ?HDR_CONTENT_TYPE => <<"text/plain">>
         }, <<"Internal server error">>, Req)
@@ -86,16 +86,15 @@ handle(<<"GET">>, Req) ->
     | {error, not_found | format_mismatch}.
 get_share_metadata(ShareId, RequestedFormat) ->
     case share_logic:get_public_data(?ROOT, ShareId) of
-        {error, _} ->
+        {error, _ShareErr} ->
             {error, not_found};
         {ok, ShareData} ->
             case maps:get(<<"handleId">>, ShareData, undefined) of
                 undefined ->
-                    %% share has no handle → no structured metadata available
                     {error, not_found};
                 HandleId ->
                     case handle_logic:get_public_data(?ROOT, HandleId) of
-                        {error, _} ->
+                        {error, _HandleErr} ->
                             {error, not_found};
                         {ok, HandleData} ->
                             case maps:get(<<"metadataSchema">>, HandleData, undefined) of

@@ -37,12 +37,16 @@ handle(<<"GET">>, Req) ->
     try
         case share_logic:get_public_data(?ROOT, ShareId) of
             {ok, ShareData} ->
-                JsonLd = handle_web_discovery:build_jsonld(ShareId, ShareData, Req),
-                Headers = maps:merge(
-                    #{?HDR_CONTENT_TYPE => <<"application/ld+json">>},
-                    handle_signposting:build_linkset_link_header(ShareId, Req)
-                ),
-                cowboy_req:reply(?HTTP_200_OK, Headers, JsonLd, Req);
+                case handle_web_discovery:build_jsonld(ShareId, ShareData) of
+                    undefined ->
+                        cowboy_req:reply(?HTTP_404_NOT_FOUND, Req);
+                    JsonLd ->
+                        Headers = maps:merge(
+                            #{?HDR_CONTENT_TYPE => <<"application/ld+json">>},
+                            handle_signposting:build_linkset_link_header(ShareId)
+                        ),
+                        cowboy_req:reply(?HTTP_200_OK, Headers, JsonLd, Req)
+                end;
             {error, _} ->
                 cowboy_req:reply(?HTTP_404_NOT_FOUND, Req)
         end

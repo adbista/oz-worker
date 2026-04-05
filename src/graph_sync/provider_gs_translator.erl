@@ -413,7 +413,9 @@ translate_resource(_, #gri{type = od_handle, aspect = instance, scope = private}
         metadata_schema = MetadataSchema,
         metadata = Metadata,
         timestamp = Timestamp,
-        handle_service = HandleServiceId
+        handle_service = HandleServiceId,
+        manifest_jsonld = ManifestJsonLd,
+        imo = Imo
     } = Handle,
     #{
         <<"handleServiceId">> => HandleServiceId,
@@ -424,6 +426,8 @@ translate_resource(_, #gri{type = od_handle, aspect = instance, scope = private}
         <<"metadataSchema">> => MetadataSchema,
         <<"metadata">> => Metadata,
         <<"timestamp">> => time:seconds_to_iso8601(Timestamp),  % @TODO VFS-6309 to be removed in 21.02
+        <<"manifestJsonLd">> => ManifestJsonLd,
+        <<"imo">> => Imo,
 
         <<"effectiveUsers">> => entity_graph:get_relations_with_attrs(effective, bottom_up, od_user, Handle),
         <<"effectiveGroups">> => entity_graph:get_relations_with_attrs(effective, bottom_up, od_group, Handle)
@@ -437,13 +441,17 @@ translate_resource(_, #gri{type = od_handle, aspect = instance, scope = public},
         <<"metadata">> := Metadata,
         <<"timestamp">> := Timestamp
     } = HandleData,
+    ManifestJsonLd = maps:get(<<"manifestJsonLd">>, HandleData, undefined),
+    Imo = maps:get(<<"imo">>, HandleData, <<>>),
     #{
         <<"handleServiceId">> => HandleServiceId,
         <<"publicHandle">> => PublicHandle,
         <<"metadataPrefix">> => MetadataSchema,  % deprecated, to be removed in 23.02
         <<"metadataSchema">> => MetadataSchema,
         <<"metadata">> => Metadata,
-        <<"timestamp">> => time:seconds_to_iso8601(Timestamp)  % @TODO VFS-6309 to be removed in 21.02
+        <<"timestamp">> => time:seconds_to_iso8601(Timestamp),  % @TODO VFS-6309 to be removed in 21.02
+        <<"manifestJsonLd">> => ManifestJsonLd,
+        <<"imo">> => Imo
     };
 
 translate_resource(_, #gri{type = od_harvester, aspect = instance, scope = private}, Harvester) ->

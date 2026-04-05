@@ -8,16 +8,11 @@
 %%% @doc
 %%% Intermediate Metadata Object (IMO) record definition.
 %%%
-%%% This record represents the SUM of all metadata terms found across
-%%% the four supported metadata schemas:
-%%%   - Dublin Core (oai_dc)
-%%%   - DataCite (oai_datacite)
-%%%   - OpenAIRE (oai_openaire)
-%%%   - EDM / Eureka3D (edm)
-%%%
-%%% Each field corresponds to a concrete XML element or attribute from
-%%% at least one source schema. Fields not present in a given schema
-%%% remain at their default (undefined for scalars, [] for lists).
+%%% This record represents a normalized cross-schema core metadata view.
+%%% It preserves commonly mappable properties across DC, DataCite, OpenAIRE,
+%%% and EDM, while schema-specific structures that cannot be losslessly
+%%% flattened are stored in dedicated sub-records (e.g. digital_representations
+%%% for EDM WebResources, geo_locations for DataCite coordinates).
 %%%
 %%% The parsers (one per schema) populate the fields they know about.
 %%% The converters downstream consume this record.
@@ -26,6 +21,21 @@
 
 -ifndef(IMO_HRL).
 -define(IMO_HRL, 1).
+
+%%%===================================================================
+%%% Shared value type
+%%%===================================================================
+
+%% A semantically annotated value - replaces bare binary() in fields
+%% where the source schema may carry a URI, language tag, or scheme
+%% alongside the textual value (e.g. dc:language rdf:resource="...",
+%% DataCite subject with schemeURI/valueURI).
+-record(imo_term, {
+    value = undefined :: undefined | binary(),
+    uri = undefined :: undefined | binary(),
+    lang = undefined :: undefined | binary(),
+    scheme = undefined :: undefined | binary()
+}).
 
 %%%===================================================================
 %%% Sub-records
@@ -39,15 +49,66 @@
 
 -record(imo_title, {
     value :: binary(),
-    lang = undefined :: undefined | binary()
+    lang = undefined :: undefined | binary(),
+    %% DataCite titleType: AlternativeTitle | Subtitle | TranslatedTitle | Other
+    title_type = undefined :: undefined | binary()
 }).
 
+
+%% A single name-identifier attached to an agent.
+%% DataCite allows 0..N nameIdentifier elements per creator/contributor.
+%%   <nameIdentifier nameIdentifierScheme="ORCID"
+%%                   schemeURI="https://orcid.org">
+%%     https://orcid.org/0000-0002-1825-0097
+%%   </nameIdentifier>
+-record(imo_agent_identifier, {
+    value :: binary(),
+    scheme = undefined :: undefined | binary(),
+    scheme_uri = undefined :: undefined | binary()
+}).
+
+%% A single affiliation attached to an agent.
+%% DataCite 4.x allows 0..N affiliation elements, each optionally
+%% carrying its own identifier and scheme.
+%%   <affiliation affiliationIdentifier="https://ror.org/04m7fg108"
+%%                affiliationIdentifierScheme="ROR"
+%%                schemeURI="https://ror.org">
+%%     AGH University of Krakow
+%%   </affiliation>
+-record(imo_affiliation, {
+    name :: binary(),
+    identifier = undefined :: undefined | binary(),
+    identifier_scheme = undefined :: undefined | binary(),
+    scheme_uri = undefined :: undefined | binary() 
+}).
+
+%% Agent: creator, contributor, or publisher.
+%%
+%% Supports multiple identifiers and affiliations per agent (DataCite 4.x).
+%% In DC/EDM the agent is typically just a name; in DataCite/OpenAIRE it
+%% can carry structured sub-elements.
+%%
+%%   <creator>
+%%     <creatorName nameType="Personal">Jan Kowalski</creatorName>
+%%     <givenName>Jan</givenName>
+%%     <familyName>Kowalski</familyName>
+%%     <nameIdentifier nameIdentifierScheme="ORCID" schemeURI="https://orcid.org">
+%%       https://orcid.org/0000-0002-1825-0097
+%%     </nameIdentifier>
+%%     <nameIdentifier nameIdentifierScheme="ISNI">0000000121032683</nameIdentifier>
+%%     <affiliation>AGH University of Krakow</affiliation>
+%%   </creator>
 -record(imo_agent, {
     name :: binary(),
     name_type = undefined :: undefined | binary(),
     family_name = undefined :: undefined | binary(),
     given_name = undefined :: undefined | binary(),
-    affiliation = undefined :: undefined | binary()
+    %% DataCite contributorType: e.g. "Editor", "DataCollector", "ContactPerson"
+    contributor_type = undefined :: undefined | binary(),
+    identifiers = [] :: [#imo_agent_identifier{}],
+    affiliations = [] :: [#imo_affiliation{}],
+    %% EDM: agent as URI reference (rdf:resource on dc:creator etc.)
+    uri = undefined :: undefined | binary()
 }).
 
 -record(imo_date, {
@@ -57,12 +118,14 @@
 
 -record(imo_description, {
     value :: binary(),
-    description_type = undefined :: undefined | binary()
+    description_type = undefined :: undefined | binary(),
+    lang = undefined :: undefined | binary()
 }).
 
 -record(imo_rights, {
     text = undefined :: undefined | binary(),
-    uri = undefined :: undefined | binary()
+    uri = undefined :: undefined | binary(),
+    lang = undefined :: undefined | binary()
 }).
 
 -record(imo_resource_type, {
@@ -71,10 +134,113 @@
     uri = undefined :: undefined | binary()
 }).
 
--record(imo_content_url, {
-    url :: binary(),
-    relation = undefined :: undefined | is_shown_by | is_shown_at | web_resource
+
+
+%% Subject keyword with full DataCite 4.4 attributes.
+%%
+%%   <subject subjectScheme="LCSH"
+%%            schemeURI="http://id.loc.gov/authorities/subjects"
+%%            valueURI="http://id.loc.gov/authorities/subjects/sh85026371"
+%%            classificationCode="QA76.9.A25"
+%%            xml:lang="en">
+%%     Computer security
+%%   </subject>
+-record(imo_subject, {
+    value :: binary(),
+    lang = undefined :: undefined | binary(),
+    scheme = undefined :: undefined | binary(),
+    scheme_uri = undefined :: undefined | binary(),
+    value_uri = undefined :: undefined | binary()
 }).
+
+
+%% Related resource (relatedIdentifier in DataCite/OpenAIRE, dc:relation in DC/EDM).
+%%
+%% DataCite / OpenAIRE:
+%%   <relatedIdentifier relatedIdentifierType="DOI" relationType="IsReferencedBy">
+%%     10.5281/zenodo.1234567
+%%   </relatedIdentifier>
+%%
+%% DC / EDM:
+%%   <dc:relation rdf:resource="https://example.org/cho/2"/>
+-record(imo_related_resource, {
+    value :: binary(),
+    identifier_type = undefined :: undefined | binary(),
+    relation_type = undefined :: undefined | binary()
+}).
+
+
+%%%===================================================================
+%%% DataCite-specific structured sub-records
+%%%===================================================================
+
+%% DataCite <geoLocation>: place name, point, bounding box, polygon.
+-record(imo_geo_location, {
+    place = undefined :: undefined | binary(),
+    %% {Latitude, Longitude}
+    point = undefined :: undefined | {float(), float()},
+    %% {WestLon, EastLon, SouthLat, NorthLat}
+    box = undefined :: undefined | {float(), float(), float(), float()},
+    %% List of {Latitude, Longitude} vertices
+    polygon = [] :: [{float(), float()}]
+}).
+
+%% DataCite <fundingReference>
+-record(imo_funding_reference, {
+    funder_name :: binary(),
+    funder_identifier = undefined :: undefined | binary(),
+    funder_identifier_type = undefined :: undefined | binary(),
+    funder_scheme_uri = undefined :: undefined | binary(),
+    award_number = undefined :: undefined | binary(),
+    award_uri = undefined :: undefined | binary(),
+    award_title = undefined :: undefined | binary()
+}).
+
+
+
+
+%%%===================================================================
+%%% Representation (EDM WebResource / distribution)
+%%%===================================================================
+
+%% A digital representation of the described resource.
+%%
+%% In EDM each <edm:WebResource> describes a specific digital file
+%% (e.g. a 3D scan, a thumbnail) with its own format, description,
+%% and rights - distinct from the Cultural Heritage Object (CHO).
+%%
+%% For non-EDM schemas this record wraps content URLs with associated
+%% per-file metadata (format, description) when available.
+-record(imo_digital_representation, {
+    %% RDF node identifier of the WebResource (rdf:about), or undefined
+    id = undefined :: undefined | binary(),
+    %% Downloadable URL (from edm:isShownBy or oaire:file)
+    uri = undefined :: undefined | binary(),
+    %% Schema.org target type:
+    %%   web_page      -> subjectOf WebPage        (EDM isShownAt)
+    %%   media_object  -> encoding MediaObject      (EDM isShownBy / WebResource)
+    %%   data_download -> distribution DataDownload (OpenAIRE oaire:file)
+    relation = undefined :: undefined | web_page | media_object | data_download,
+    %% Per-representation formats (dc:type inside WebResource, MIME types)
+    formats = [] :: [#imo_term{}],
+    %% Per-representation descriptions (dc:description inside WebResource)
+    descriptions = [] :: [#imo_description{}],
+    %% Per-representation rights (edm:rights inside WebResource)
+    rights = [] :: [#imo_rights{}],
+    %% Per-representation creators (dc:creator inside WebResource - e.g. 3D model author)
+    creators = [] :: [#imo_agent{}],
+    %% Per-representation identifiers (dc:identifier inside WebResource - internal IDs)
+    identifiers = [] :: [#imo_identifier{}],
+    %% Digitisation/creation date of the digital representation (dcterms:created)
+    created = undefined :: undefined | binary(),
+    %% File size / extent of the digital representation (dcterms:extent)
+    extent = undefined :: undefined | binary(),
+    %% Source object URL - dcterms:isFormatOf (link to raw data)
+    is_format_of = [] :: [binary()],
+    %% Paradata / documentation URL - dcterms:isReferencedBy
+    is_referenced_by = [] :: [binary()]
+}).
+
 
 %%%===================================================================
 %%% Main record
@@ -90,121 +256,114 @@
     identifiers = [] :: [#imo_identifier{}],
 
     %% dc:       <dc:title>
-    %% datacite: <titles> → <title>
-    %% openaire: <datacite:titles> → <datacite:title>
+    %% datacite: <titles> -> <title titleType="...">
+    %% openaire: <datacite:titles> -> <datacite:title>
     %% edm:      <dc:title xml:lang="..."> inside <edm:ProvidedCHO>
     titles = [] :: [#imo_title{}],
 
-    %% edm:      <dcterms:alternative> inside <edm:ProvidedCHO>
-    %% Kept separate from titles because Schema.org maps these to
-    %% `alternateName` (recommended by Google Dataset Search), not `name`.
-    %% TODO: DataCite/OpenAIRE parsers could populate this from
-    %%       <title titleType="AlternativeTitle">.
-    alternative_titles = [] :: [#imo_title{}],
 
     %% dc:       <dc:creator>
-    %% datacite: <creators> → <creator> → <creatorName nameType="...">, <familyName>, <givenName>, <affiliation>
-    %% openaire: <datacite:creators> → <datacite:creator> → <datacite:creatorName>, <datacite:familyName>, ...
+    %% datacite: <creators> -> <creator> (structured agent)
+    %% openaire: <datacite:creators> -> <datacite:creator>
+    %% edm:      <dc:creator> inside <edm:ProvidedCHO>
     creators = [] :: [#imo_agent{}],
 
     %% dc:       <dc:contributor>
+    %% datacite: <contributors> -> <contributor contributorType="...">
+    %% openaire: <datacite:contributors> -> <datacite:contributor>
+    %% edm:      <dc:contributor> inside <edm:ProvidedCHO>
     contributors = [] :: [#imo_agent{}],
 
     %% dc:       <dc:publisher>
     %% datacite: <publisher>
-    %% edm:      <edm:dataProvider>, <edm:provider> inside <ore:Aggregation>
-    %% Note: EDM dataProvider/provider are semantically aggregation-chain roles,
-    %% not the CHO's publisher. They are mapped here as a pragmatic fallback
-    %% because EDM records rarely contain dc:publisher on ProvidedCHO, and
-    %% Google Dataset Search requires publisher for proper citation.
-    publishers = [] :: [binary()],
+    %% openaire: <datacite:publisher>
+    %% edm:      <dc:publisher> inside <edm:ProvidedCHO>,
+    %%           <edm:dataProvider>, <edm:provider> inside <ore:Aggregation>
+    publishers = [] :: [#imo_agent{}],
 
-    %% datacite: <publicationYear>
+    %% datacite/openaire: <publicationYear>
     publication_year = undefined :: undefined | binary(),
 
     %% dc:       <dc:date>
-    %% datacite: <dates> → <date dateType="...">
-    %% openaire: <datacite:dates> → <datacite:date dateType="...">
+    %% datacite: <dates> -> <date dateType="...">
+    %% openaire: <datacite:dates> -> <datacite:date dateType="...">
+    %% edm:      <dc:date>, <dcterms:created>, <dcterms:issued>
     dates = [] :: [#imo_date{}],
 
     %% dc:       <dc:subject>
-    subjects = [] :: [binary()],
+    %% datacite: <subjects> -> <subject subjectScheme="..." classificationCode="...">
+    %% openaire: <datacite:subject subjectScheme="..." valueURI="...">
+    %% edm:      <dc:subject> inside <edm:ProvidedCHO>
+    subjects = [] :: [#imo_subject{}],
 
     %% dc:       <dc:description>
-    %% datacite: <descriptions> → <description descriptionType="...">
-    %% edm:      <dc:description> inside <edm:ProvidedCHO>, <dc:description> inside <edm:WebResource>
-    %% Note: EDM descriptions from ProvidedCHO and WebResource are both stored
-    %% here but distinguished by description_type. WebResource descriptions
-    %% (description_type = <<"WebResource">>) describe the digital representation
-    %% and are routed by the converter to distribution.description, while
-    %% ProvidedCHO descriptions feed the dataset-level Schema.org description.
+    %% datacite: <descriptions> -> <description descriptionType="..." xml:lang="...">
+    %% openaire: <datacite:description descriptionType="...">
+    %% edm:      <dc:description> inside <edm:ProvidedCHO>
+    %%           (WebResource descriptions go to digital_representations)
     descriptions = [] :: [#imo_description{}],
 
     %% dc:       <dc:type>
     %% datacite: <resourceType resourceTypeGeneral="...">
     %% openaire: <oaire:resourceType resourceTypeGeneral="..." uri="...">
-    %% edm:      <dc:type> inside <edm:ProvidedCHO>, <edm:type> inside <edm:ProvidedCHO>
-    %% Note: In EDM, dc:type (CHO type, e.g. "book") and edm:type (media
-    %% category, e.g. "TEXT") carry different semantics. They are mapped
-    %% to value and general respectively — the converter emits both as
-    %% `additionalType`, filtering out values that duplicate @type.
-    resource_type = undefined :: undefined | #imo_resource_type{},
+    %% edm:      <dc:type>, <edm:type> inside <edm:ProvidedCHO>
+    resource_types = [] :: [#imo_resource_type{}],
 
     %% dc:       <dc:format>
-    %% edm:      <dc:type> inside <edm:WebResource> (e.g. "PMG", "3D", "JPG")
-    %% Note: In EDM, dc:type inside WebResource serves as a media format label,
-    %% semantically closer to dc:format than to dc:type on ProvidedCHO.
-    %% Mapping to formats avoids a separate field while correctly feeding
-    %% the converter's encodingFormat on distribution items.
-    formats = [] :: [binary()],
+    %% datacite: <formats> -> <format>
+    %% openaire: <datacite:formats> -> <datacite:format>
+    %% edm:      <dc:format> inside <edm:ProvidedCHO>
+    %%           (WebResource dc:type -> digital_representations.formats)
+    formats = [] :: [#imo_term{}],
 
-    %% dc:       <dc:language>
-    %% openaire: <dc:language>
-    %% edm:      <dc:language> inside <edm:ProvidedCHO>
-    languages = [] :: [binary()],
+    %% edm: <dcterms:medium> inside <edm:ProvidedCHO> - material of the CHO
+    medium = [] :: [#imo_term{}],
+
+    %% edm: <dcterms:extent> inside <edm:ProvidedCHO> - physical dimensions of the CHO
+    extent = [] :: [binary()],
+
+    %% dc/openaire/edm: <dc:language>, possibly with rdf:resource
+    %% datacite: <language>
+    languages = [] :: [#imo_term{}],
 
     %% dc:       <dc:rights>
+    %% datacite: <rightsList> -> <rights rightsURI="..." xml:lang="...">
     %% openaire: <datacite:rights rightsURI="...">
-    %% edm:      <edm:rights rdf:resource="..."/> inside <edm:WebResource> and <ore:Aggregation>
-    %% Note: EDM rights from WebResource and Aggregation are merged here.
-    %% Formally, WebResource rights take precedence over Aggregation rights
-    %% in Europeana, but for Schema.org JSON-LD output they are all emitted
-    %% as dcterms:rights entries. License is hardcoded separately.
+    %% edm:      <dc:rights> inside <edm:ProvidedCHO>
+    %%           (WebResource/Aggregation edm:rights -> digital_representations.rights)
     rights = [] :: [#imo_rights{}],
 
-    %% dc:       <dc:source>
-    sources = [] :: [binary()],
+    %% dc: <dc:source>
+    sources = [] :: [#imo_term{}],
 
     %% dc:       <dc:relation>
-    relations = [] :: [binary()],
+    %% datacite: <relatedIdentifiers> -> <relatedIdentifier ...>
+    %% openaire: <datacite:relatedIdentifier ...>
+    %% edm:      <dc:relation> inside <edm:ProvidedCHO>
+    relations = [] :: [#imo_related_resource{}],
 
-    %% dc:       <dc:coverage>
-    %% Note: dc:coverage mixes spatial and temporal data in a way that
-    %% cannot be reliably split. It is kept as-is and emitted via
-    %% dcterms:coverage. EDM provides dcterms:spatial and dcterms:temporal
-    %% as separate elements — those go to the dedicated fields below,
-    %% which map to Google-recommended spatialCoverage/temporalCoverage.
-    coverage = [] :: [binary()],
+    %% dc: <dc:coverage>
+    coverage = [] :: [#imo_term{}],
 
-    %% edm:      <dcterms:spatial> inside <edm:ProvidedCHO>
-    spatial = [] :: [binary()],
+    %% edm: <dcterms:spatial> inside <edm:ProvidedCHO>
+    spatial = [] :: [#imo_term{}],
 
-    %% edm:      <dcterms:temporal> inside <edm:ProvidedCHO>
-    temporal = [] :: [binary()],
+    %% edm: <dcterms:temporal> inside <edm:ProvidedCHO>
+    temporal = [] :: [#imo_term{}],
 
-    %% edm:      <dcterms:isPartOf> inside <edm:ProvidedCHO>
-    is_part_of = [] :: [binary()],
+    %% DataCite: <sizes> -> <size>
+    sizes = [] :: [binary()],
 
-    %% edm:      rdf:resource attr on <edm:isShownBy>, rdf:resource attr on <edm:isShownAt>
-    %% Note: rdf:about on edm:WebResource is NOT added here — it is an RDF
-    %% node identifier that typically duplicates the edm:isShownBy URL.
-    %% The `relation` atom distinguishes URL roles. isShownAt URLs are
-    %% contextual pages (not downloads) — the converter emits them as
-    %% subjectOf WebPage, while isShownBy URLs go to distribution.
-    content_urls = [] :: [#imo_content_url{}],
+    %% DataCite: <geoLocations> -> <geoLocation>
+    geo_locations = [] :: [#imo_geo_location{}],
 
-    %% datacite: inferred from xmlns attr on <resource> (e.g. "4" from "http://datacite.org/schema/kernel-4")
-    schema_version = undefined :: undefined | binary()
+    %% DataCite: <fundingReferences> -> <fundingReference>
+    funding_references = [] :: [#imo_funding_reference{}],
+
+    %% Digital digital_representations of the described resource.
+    %% In EDM: each edm:WebResource + links from ore:Aggregation.
+    %% In OpenAIRE: oaire:file entries.
+    digital_representations = [] :: [#imo_digital_representation{}]
 }).
 
 -type imo_record() :: #imo_record{}.

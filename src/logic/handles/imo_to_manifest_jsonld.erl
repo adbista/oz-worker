@@ -6,31 +6,11 @@
 %%% @end
 %%%-------------------------------------------------------------------
 %%% @doc
-%%% Converter: imo_record → Schema.org JSON-LD manifest for web discovery.
+%%% Converter: #imo_record{} -> Schema.org JSON-LD manifest.
 %%%
-%%% Produces a single JSON-LD map (Schema.org Dataset) designed to be
-%%% embedded in an HTML page as {@lt;script type="application/ld+json"@gt;}.
-%%% The landing page is referenced as a separate WebPage entity via
-%%% mainEntityOfPage (with a #page fragment to avoid @id collision).
-%%% W3C PROV provenance is attached to the WebPage entity, describing
-%%% the metadata transformation pipeline (source schema → IMO → JSON-LD).
-%%%
-%%% Purpose: FAIR F4 compliance — make the dataset findable by Google
-%%% Dataset Search and other Schema.org-aware crawlers.
-%%%
-%%% Design decisions:
-%%%   - Entities are inline (not separate @graph entries) because
-%%%     search engines prefer flat, self-contained JSON-LD.
-%%%   - Fallback values are applied for publisher and license
-%%%     when the source metadata doesn't provide them.
-%%%   - mainEntityOfPage and includedInDataCatalog are always set
-%%%     using system-level information (zone URL, zone name).
-%%%   - @id uses public_handle (PID) if available, otherwise landing URL
-%%%     (cite-as pattern from the original handle_web_discovery module).
-%%%   - @context uses @vocab for Schema.org, a "dcterms" prefix for
-%%%     Dublin Core Terms properties that have no Schema.org equivalent
-%%%     (rights, relation, coverage), and a "prov" prefix for W3C PROV
-%%%     provenance metadata attached to the mainEntityOfPage WebPage.
+%%% Produces a Schema.org Dataset map for embedding in HTML as
+%%% {@lt;script type="application/ld+json"}. 
+%%% @context always includes schema.org (default vocab), dcterms and prov prefixes.
 %%% @end
 %%%-------------------------------------------------------------------
 -module(imo_to_manifest_jsonld).
@@ -38,22 +18,28 @@
 
 -include("metadata/imo.hrl").
 
--export([convert/4]).
+%% Bump when the IMO record shape, any parser, enrichment logic, or this
+%% converter changes, to invalidate cached manifests in od_handle.
+-define(MANIFEST_JSONLD_VERSION, 1).
+
+-export([convert/4, version/0]).
 
 %%--------------------------------------------------------------------
 %% @doc
-%% Converts an #imo_record{} into a Schema.org JSON-LD map for
-%% embedding in HTML.
+%% Returns the current manifest JSON-LD pipeline version.
+%% Used by the caching layer to detect stale entries.
+%% @end
+%%--------------------------------------------------------------------
+-spec version() -> pos_integer().
+version() -> ?MANIFEST_JSONLD_VERSION.
+
+%%--------------------------------------------------------------------
+%% @doc
+%% Converts an #imo_record{} into a Schema.org JSON-LD map.
 %%
-%% LandingPageUrl            — canonical landing page URL for this share.
-%% PublicHandle              — persistent identifier (PID), or undefined.
-%% ContentManifestJsonLdUrl  — URL of the related content-manifest-jsonld
-%%                             document (linked via subjectOf).
-%%
-%% Zone-level information (name, URL) is read on-the-fly from
-%% oz_worker:get_name() / oz_worker:get_url().
-%%
-%% Returns a map ready for json_utils:encode/1.
+%% LandingPageUrl           - canonical share landing page URL.
+%% PublicHandle             - persistent identifier  or undefined.
+%% ContentManifestJsonLdUrl - URL for the subjectOf content-manifest link.
 %% @end
 %%--------------------------------------------------------------------
 -spec convert(#imo_record{}, binary(), undefined | binary(), binary()) -> map().
@@ -68,27 +54,28 @@ convert(#imo_record{} = Imo, LandingPageUrl, PublicHandle, ContentManifestJsonLd
         fun(I, M) -> add_id(I, M, LandingPageUrl, PublicHandle) end,
         fun(I, M) -> add_url(I, M, LandingPageUrl) end,
         fun add_name/2,
-        fun add_alternative_names/2,
+        fun add_alternate_name/2,
         fun add_description/2,
         fun(I, M) -> add_identifier(I, M, LandingPageUrl, PublicHandle) end,
-        fun add_alternate_identifiers/2,
         fun add_creators/2,
         fun add_contributors/2,
         fun(I, M) -> add_publisher(I, M, ZoneName, ZoneUrl) end,
         fun add_dates/2,
         fun add_keywords/2,
+        fun add_about/2,
         fun add_languages/2,
         fun add_license/2,
-        fun add_resource_type/2,
         fun add_rights/2,
         fun add_sources/2,
         fun add_relations/2,
         fun add_coverage/2,
         fun add_spatial/2,
         fun add_temporal/2,
-        fun add_is_part_of/2,
+        fun add_material/2,
+        fun add_extent/2,
+        fun add_encoding/2,
         fun add_distribution/2,
-        fun add_is_shown_at/2,
+        fun add_web_pages_ref/2,
         fun(I, M) -> add_content_manifest_subject(I, M, ContentManifestJsonLdUrl) end,
         fun(I, M) -> add_catalog_and_page(I, M, LandingPageUrl, ZoneName, ZoneUrl) end,
         fun add_access_info/2
@@ -100,43 +87,43 @@ convert(#imo_record{} = Imo, LandingPageUrl, PublicHandle, ContentManifestJsonLd
 %%% Field mappers
 %%%===================================================================
 
-%% @private — @id uses PID (cite-as) if available, otherwise landing URL
+%% @private - uses public_handle (PID) as @id when available, otherwise landing URL
 add_id(_Imo, M, Url, undefined) ->
     M#{<<"@id">> => Url};
 add_id(_Imo, M, _Url, PublicHandle) ->
     M#{<<"@id">> => PublicHandle}.
 
-%% @private — url is REQUIRED for Google Dataset Search
+%% @private - required by Google Dataset Search
 add_url(_Imo, M, LandingPageUrl) ->
     M#{<<"url">> => LandingPageUrl}.
 
-%% @private — name is REQUIRED
+%% @private - required; falls back to "Untitled Dataset" when titles = []
 add_name(#imo_record{titles = []}, M) ->
     M#{<<"name">> => <<"Untitled Dataset">>};
 add_name(#imo_record{titles = [#imo_title{value = T} | _]}, M) ->
     M#{<<"name">> => T}.
 
-%% @private — alternate names (Schema.org `alternateName`)
-add_alternative_names(#imo_record{alternative_titles = []}, M) -> M;
-add_alternative_names(#imo_record{alternative_titles = Ts}, M) ->
-    M#{<<"alternateName">> => unwrap_single([V || #imo_title{value = V} <- Ts])}.
-
-%% @private — description is REQUIRED.
-%% WebResource descriptions (description_type = "WebResource") are excluded —
-%% they describe the digital representation, not the dataset. They are
-%% routed to distribution.description by add_distribution/2.
-add_description(#imo_record{descriptions = Descs}, M) ->
-    DatasetDescs = [V || #imo_description{value = V, description_type = DT} <- Descs,
-                         DT =/= <<"WebResource">>, V =/= <<>>],
-    case DatasetDescs of
-        [] -> M#{<<"description">> => <<"No description provided.">>};
-        _ ->
-            Combined = iolist_to_binary(lists:join(<<" ">>, DatasetDescs)),
-            M#{<<"description">> => Combined}
+%% @private - maps titles with titleType="AlternativeTitle" to Schema.org `alternateName`
+add_alternate_name(#imo_record{titles = Titles}, M) ->
+    AltValues = [V || #imo_title{value = V, title_type = TT} <- Titles,
+                      TT =:= <<"AlternativeTitle">>],
+    case AltValues of
+        [] -> M;
+        _  -> M#{<<"alternateName">> => unwrap_single(AltValues)}
     end.
 
-%% @private — identifier from metadata; falls back to handle/landing URL
-%% when no identifiers are present in the record.
+%% @private - required; uses the last non-empty description from the record.
+%% WebResource descriptions are stored per-representation and handled by add_distribution/2.
+add_description(#imo_record{descriptions = Descs}, M) ->
+    DatasetDescs = [V || #imo_description{value = V} <- Descs, V =/= <<>>],
+    case DatasetDescs of
+        [] -> M#{<<"description">> => <<"No description provided.">>};
+        _  -> M#{<<"description">> => lists:last(DatasetDescs)}
+    end.
+
+%% @private - emits all identifiers as Schema.org PropertyValue objects.
+%% Primary identifiers come first; DOI values are normalized to https://doi.org/ URLs.
+%% Falls back to public_handle or landing URL when identifiers = [].
 add_identifier(#imo_record{identifiers = []}, M, LandingPageUrl, PublicHandle) ->
     Fallback = case PublicHandle of
         undefined -> LandingPageUrl;
@@ -144,44 +131,31 @@ add_identifier(#imo_record{identifiers = []}, M, LandingPageUrl, PublicHandle) -
     end,
     M#{<<"identifier">> => Fallback};
 add_identifier(#imo_record{identifiers = Ids}, M, _LandingPageUrl, _PublicHandle) ->
-    case [I || #imo_identifier{is_primary = true} = I <- Ids] of
-        [#imo_identifier{value = V, type = <<"DOI">>} | _] ->
-            M#{<<"identifier">> => normalize_doi_url(V)};
-        [#imo_identifier{value = V} | _] ->
-            M#{<<"identifier">> => V};
-        [] ->
-            #imo_identifier{value = V} = hd(Ids),
-            M#{<<"identifier">> => V}
-    end.
+    Primary = [I || #imo_identifier{is_primary = true} = I <- Ids],
+    Rest = [I || #imo_identifier{is_primary = false} = I <- Ids],
+    Mapped = lists:map(fun(#imo_identifier{value = V, type = T}) ->
+        Val = case T of
+            <<"DOI">> -> normalize_doi_url(V);
+            _ -> V
+        end,
+        Base = #{<<"@type">> => <<"PropertyValue">>, <<"value">> => Val},
+        maybe_put(<<"propertyID">>, T, Base)
+    end, Primary ++ Rest),
+    M#{<<"identifier">> => unwrap_single(Mapped)}.
 
-%% @private — alternate identifiers (DataCite alternateIdentifier) → Schema.org `sameAs`
-%% DataCite: "An identifier other than the primary Identifier applied to the resource."
-%% Only URL-like values are emitted, and only if they are not already the @id or url
-%% (which would make sameAs a pure duplicate carrying no new information).
-add_alternate_identifiers(#imo_record{identifiers = Ids}, M) ->
-    AlreadyKnown = sets:from_list([
-        V || K <- [<<"@id">>, <<"url">>], V <- [maps:get(K, M, undefined)], V =/= undefined
-    ]),
-    AltUrls = [V || #imo_identifier{is_primary = false, value = V} <- Ids,
-                    is_url(V), not sets:is_element(V, AlreadyKnown)],
-    case AltUrls of
-        [] -> M;
-        _  -> M#{<<"sameAs">> => unwrap_single(AltUrls)}
-    end.
-
-%% @private — inline persons/orgs (search engines prefer flat)
+%% @private
 add_creators(#imo_record{creators = []}, M) -> M;
 add_creators(#imo_record{creators = Cs}, M) ->
-    Mapped = lists:map(fun agent_to_inline/1, Cs),
+    Mapped = lists:map(fun convert_agent/1, Cs),
     M#{<<"creator">> => unwrap_single(Mapped)}.
 
-%% @private — contributors (Schema.org `contributor`)
+%% @private
 add_contributors(#imo_record{contributors = []}, M) -> M;
 add_contributors(#imo_record{contributors = Cs}, M) ->
-    Mapped = lists:map(fun agent_to_inline/1, Cs),
+    Mapped = lists:map(fun convert_agent/1, Cs),
     M#{<<"contributor">> => unwrap_single(Mapped)}.
 
-%% @private — fallback: if no publisher in metadata, use zone name
+%% @private - falls back to zone name/url when publishers = [];
 add_publisher(#imo_record{publishers = []}, M, ZoneName, ZoneUrl) ->
     M#{<<"publisher">> => #{
         <<"@type">> => <<"Organization">>,
@@ -189,13 +163,10 @@ add_publisher(#imo_record{publishers = []}, M, ZoneName, ZoneUrl) ->
         <<"url">> => ZoneUrl
     }};
 add_publisher(#imo_record{publishers = Ps}, M, _ZoneName, _ZoneUrl) ->
-    %% Deduplicate — edm:dataProvider and edm:provider may carry the same
-    %% value; emitting it twice would be semantically wrong.
-    UniquePs = lists:usort(Ps),
-    Mapped = [#{<<"@type">> => <<"Organization">>, <<"name">> => P} || P <- UniquePs],
+    Mapped = lists:map(fun convert_publisher/1, Ps),
     M#{<<"publisher">> => unwrap_single(Mapped)}.
 
-%% @private
+%% @private - maps dates and publication_year to Schema.org date fields
 add_dates(#imo_record{dates = [], publication_year = undefined}, M) -> M;
 add_dates(#imo_record{dates = Dates, publication_year = PubYear}, M) ->
     M1 = case PubYear of
@@ -218,205 +189,278 @@ add_dates(#imo_record{dates = Dates, publication_year = PubYear}, M) ->
             Acc
     end, M1, Dates).
 
-%% @private
+%% @private - emits human-readable keywords; prefers value over value_uri.
 add_keywords(#imo_record{subjects = []}, M) -> M;
 add_keywords(#imo_record{subjects = Ss}, M) ->
-    M#{<<"keywords">> => unwrap_single(Ss)}.
+    Keywords = lists:filtermap(fun
+        (#imo_subject{value = V}) when V =/= undefined, V =/= <<>> -> {true, V};
+        (_) -> false
+    end, Ss),
+    case Keywords of
+        [] -> M;
+        _ -> M#{<<"keywords">> => unwrap_single(Keywords)}
+    end.
+
+%% @private - emits Schema.org DefinedTerm objects in "about" for subjects
+%% that have a value_uri (controlled vocabulary entry).
+add_about(#imo_record{subjects = Ss}, M) ->
+    Terms = lists:filtermap(fun
+        (#imo_subject{value_uri = Uri} = S) when Uri =/= undefined ->
+            Term0 = #{<<"@type">> => <<"DefinedTerm">>, <<"@id">> => Uri},
+            Term1 = case S#imo_subject.value of
+                V when V =/= undefined, V =/= <<>> -> Term0#{<<"name">> => V};
+                _ -> Term0
+            end,
+            Term2 = case S#imo_subject.scheme_uri of
+                SU when SU =/= undefined -> Term1#{<<"inDefinedTermSet">> => SU};
+                _ -> Term1
+            end,
+            {true, Term2};
+        (_) -> false
+    end, Ss),
+    case Terms of
+        [] -> M;
+        _ -> M#{<<"about">> => unwrap_single(Terms)}
+    end.
 
 %% @private
 add_languages(#imo_record{languages = []}, M) -> M;
 add_languages(#imo_record{languages = Ls}, M) ->
-    M#{<<"inLanguage">> => unwrap_single(Ls)}.
+    Values = [V || #imo_term{value = V} <- Ls, V =/= undefined],
+    case Values of
+        [] -> M;
+        _  -> M#{<<"inLanguage">> => unwrap_single(Values)}
+    end.
 
-%% @private — license is not yet supported dynamically, always hardcoded.
+%% @private -- license is not yet supported dynamically, always hardcoded.
 %% TODO: VFS-XXXX resolve license from handle/share metadata when supported.
 add_license(_Imo, M) ->
     M#{<<"license">> => <<"https://creativecommons.org/publicdomain/zero/1.0/">>}.
 
-%% @private — resource type (Schema.org `additionalType`)
-%% When a COAR/vocabulary URI is present, emit as {"@id": uri} (proper IRI reference).
-%% The text label (e.g. "report") is added as "name" for human readability.
-%% resourceTypeGeneral (e.g. "Dataset", "literature") is skipped when it duplicates
-%% a @type already declared, as additionalType should add new information.
-add_resource_type(#imo_record{resource_type = undefined}, M) -> M;
-add_resource_type(#imo_record{resource_type = #imo_resource_type{uri = Uri, value = Val}}, M)
-  when Uri =/= undefined ->
-    TypeObj = case Val of
-        V when V =/= undefined, V =/= <<>> ->
-            #{<<"@id">> => Uri, <<"name">> => V};
-        _ ->
-            #{<<"@id">> => Uri}
-    end,
-    M#{<<"additionalType">> => TypeObj};
-add_resource_type(#imo_record{resource_type = #imo_resource_type{value = Val, general = Gen}}, M) ->
-    DeclaredTypes = sets:from_list(case maps:get(<<"@type">>, M, []) of
-        L when is_list(L) -> L;
-        T -> [T]
-    end),
-    %% general goes first as the more controlled term; free-text value second
-    Candidates = [T || T <- [Gen, Val], T =/= undefined, T =/= <<>>,
-                       not sets:is_element(T, DeclaredTypes)],
-    case Candidates of
-        [] -> M;
-        _  -> M#{<<"additionalType">> => unwrap_single(Candidates)}
-    end.
-
-%% @private — rights statements (DCTerms `dcterms:rights`)
-%% URI values are emitted as {"@id": uri} — proper IRI reference in JSON-LD.
-%% Text-only values remain plain strings.
-%% Deduplicated: EDM often carries the same edm:rights URI on both
-%% WebResource and Aggregation; emitting it twice is redundant.
+%% @private - maps rights to dcterms:rights.
+%% uri values become {"@id": uri}; text values remain strings.
 add_rights(#imo_record{rights = []}, M) -> M;
 add_rights(#imo_record{rights = Rs}, M) ->
     Values = lists:filtermap(fun
-        (#imo_rights{uri = Uri}) when Uri =/= undefined -> {true, #{<<"@id">> => Uri}};
+        (#imo_rights{uri = Uri}) when Uri =/= undefined ->
+            {true, #{<<"@type">> => <<"dcterms:RightsStatement">>, <<"@id">> => Uri}};
         (#imo_rights{text = Text}) when Text =/= undefined -> {true, Text};
         (_) -> false
     end, Rs),
-    Unique = dedup_rights(Values),
-    case Unique of
+    case Values of
         [] -> M;
-        _ -> M#{<<"dcterms:rights">> => unwrap_single(Unique)}
+        _ -> M#{<<"dcterms:rights">> => unwrap_single(Values)}
     end.
 
-%% @private — sources (Schema.org `isBasedOn`)
-%% "A related resource from which the described resource is derived."
+%% @private
 add_sources(#imo_record{sources = []}, M) -> M;
 add_sources(#imo_record{sources = Ss}, M) ->
-    M#{<<"isBasedOn">> => unwrap_single(Ss)}.
+    Values = [V || #imo_term{value = V} <- Ss, V =/= undefined],
+    case Values of
+        [] -> M;
+        _  -> M#{<<"isBasedOn">> => unwrap_single(Values)}
+    end.
 
-%% @private — relations (DCTerms `dcterms:relation`)
-%% Generic related resources that don't fit a more specific property.
+%% @private - maps relations to Schema.org / dcterms properties.
+%% IsPartOf and HasPart are promoted to their Schema.org equivalents;
+%% all other relation types stay as dcterms:relation.
+%% URI values are emitted as {@id} objects for proper linking.
 add_relations(#imo_record{relations = []}, M) -> M;
 add_relations(#imo_record{relations = Rs}, M) ->
-    M#{<<"dcterms:relation">> => unwrap_single(Rs)}.
+    Grouped = lists:foldl(fun(#imo_related_resource{value = V, relation_type = RT}, Acc) ->
+        Key = case RT of
+            <<"IsPartOf">> -> <<"isPartOf">>;
+            <<"HasPart">>  -> <<"hasPart">>;
+            _              -> <<"dcterms:relation">>
+        end,
+        Entry = as_link_or_text(V),
+        maps:update_with(Key, fun(Old) -> [Entry | Old] end, [Entry], Acc)
+    end, #{}, Rs),
+    maps:fold(fun(Key, Vs, Acc) ->
+        Acc#{Key => unwrap_single(Vs)}
+    end, M, Grouped).
 
-%% @private — coverage (DCTerms `dcterms:coverage`)
-%% Generic spatial or temporal coverage; not reliably splittable.
+%% @private
 add_coverage(#imo_record{coverage = []}, M) -> M;
 add_coverage(#imo_record{coverage = Cs}, M) ->
-    M#{<<"dcterms:coverage">> => unwrap_single(Cs)}.
+    Values = [V || #imo_term{value = V} <- Cs, V =/= undefined],
+    case Values of
+        [] -> M;
+        _  -> M#{<<"dcterms:coverage">> => unwrap_single(Values)}
+    end.
 
-%% @private — spatial coverage (Schema.org `spatialCoverage`)
-%% Recommended by Google Dataset Search.
-add_spatial(#imo_record{spatial = []}, M) -> M;
-add_spatial(#imo_record{spatial = Ss}, M) ->
-    M#{<<"spatialCoverage">> => unwrap_single(Ss)}.
+%% @private -- combines dcterms:spatial terms and DataCite geoLocations
+add_spatial(#imo_record{spatial = Sp, geo_locations = Geos}, M) ->
+    TextValues = [V || #imo_term{value = V} <- Sp, V =/= undefined],
+    GeoPlaces = lists:filtermap(fun geo_location_to_place/1, Geos),
+    case {TextValues, GeoPlaces} of
+        {[], []} -> M;
+        {Ts, Gs} -> M#{<<"spatialCoverage">> => unwrap_single(Ts ++ Gs)}
+    end.
 
-%% @private — temporal coverage (Schema.org `temporalCoverage`)
-%% Recommended by Google Dataset Search.
+%% @private
 add_temporal(#imo_record{temporal = []}, M) -> M;
 add_temporal(#imo_record{temporal = Ts}, M) ->
-    M#{<<"temporalCoverage">> => unwrap_single(Ts)}.
-
-%% @private — isPartOf (Schema.org `isPartOf`)
-%% E.g. collection or series the dataset belongs to.
-add_is_part_of(#imo_record{is_part_of = []}, M) -> M;
-add_is_part_of(#imo_record{is_part_of = Ps}, M) ->
-    M#{<<"isPartOf">> => unwrap_single(Ps)}.
-
-%% @private — build distribution from content_urls (EDM isShownBy, web_resource)
-%% and formats. isShownAt URLs are excluded — they are contextual pages at the
-%% provider, not downloadable representations. They are handled by add_is_shown_at
-%% which emits them as subjectOf WebPage.
-%%
-%% WebResource descriptions (tagged with description_type = "WebResource") are
-%% attached to each distribution item — they describe the digital representation
-%% (e.g. "3D scan of the artifact"), not the dataset itself.
-%%
-%% encodingFormat prefers a real MIME type: first guessed from the URL extension,
-%% then from format values that already look like MIME types (contain "/").
-%% Vague labels like "3D" are dropped — Schema.org expects a proper media type.
-add_distribution(#imo_record{content_urls = Urls, formats = Formats, descriptions = Descs}, M) ->
-    DownloadUrls = [U || #imo_content_url{relation = R} = U <- Urls, R =/= is_shown_at],
-    case DownloadUrls of
+    Values = [V || #imo_term{value = V} <- Ts, V =/= undefined],
+    case Values of
         [] -> M;
-        _ ->
-            WrDescs = [V || #imo_description{value = V, description_type = <<"WebResource">>} <- Descs],
-            WrDesc = case WrDescs of
-                [] -> undefined;
-                _ -> iolist_to_binary(lists:join(<<" ">>, WrDescs))
-            end,
-            MimeFormats = [F || F <- Formats, is_mime_type(F)],
-            Downloads = lists:map(fun(#imo_content_url{url = U}) ->
-                Base = #{<<"@type">> => <<"DataDownload">>, <<"contentUrl">> => U},
-                B1 = case guess_encoding_format(U) of
-                    {ok, Mime} -> Base#{<<"encodingFormat">> => Mime};
-                    error ->
-                        case MimeFormats of
-                            [F | _] -> Base#{<<"encodingFormat">> => F};
-                            [] -> Base
-                        end
+        _  -> M#{<<"temporalCoverage">> => unwrap_single(Values)}
+    end.
+
+%% @private -- maps digital_representations with relation=media_object
+%% to encoding/MediaObject (EDM WebResources and isShownBy content).
+add_encoding(#imo_record{digital_representations = Reps}, M) ->
+    Items = lists:filtermap(fun(#imo_digital_representation{uri = Uri, id = Id, relation = Rel} = Rep) ->
+        Url = case Uri of undefined -> Id; _ -> Uri end,
+        case {Url, Rel} of
+            {undefined, _}      -> false;
+            {_, web_page}       -> false;  %% handled by add_is_shown_at
+            {_, data_download}  -> false;  %% handled by add_distribution
+            _ ->
+                Base = #{<<"@type">> => <<"MediaObject">>, <<"url">> => Url},
+                Formats = [V || #imo_term{value = V} <- Rep#imo_digital_representation.formats,
+                                V =/= undefined],
+                B1 = case Formats of
+                    [F | _] -> Base#{<<"encodingFormat">> => F};
+                    []      -> Base
                 end,
-                case WrDesc of
-                    undefined -> B1;
-                    _ -> B1#{<<"description">> => WrDesc}
-                end
-            end, DownloadUrls),
-            M#{<<"distribution">> => unwrap_single(Downloads)}
-    end.
-
-%% @private — isShownAt URLs are contextual pages (not downloads).
-%% EDM edm:isShownAt → a page showing the object in full information context.
-%% Schema.org: subjectOf ("a WebPage about this entity") is the best semantic
-%% fit. sameAs would be incorrect — it implies canonical identity of the same
-%% resource, whereas isShownAt is a page *about* the resource at the provider.
-%% Note: Google Dataset Search does not list subjectOf among its supported
-%% properties, but using a semantically wrong property (sameAs) would be worse
-%% than a correctly-typed but unindexed one.
-add_is_shown_at(#imo_record{content_urls = Urls}, M) ->
-    ShownAt = [U || #imo_content_url{url = U, relation = is_shown_at} <- Urls],
-    case ShownAt of
+                RepDescs = [V || #imo_description{value = V} <- Rep#imo_digital_representation.descriptions,
+                                 V =/= undefined, V =/= <<>>],
+                B2 = case RepDescs of
+                    [] -> B1;
+                    _  -> B1#{<<"description">> => lists:last(RepDescs)}
+                end,
+                %% Digitisation date
+                B3 = maybe_put(<<"dateCreated">>, Rep#imo_digital_representation.created, B2),
+                %% Creator of the digital representation (e.g. 3D model author)
+                B4 = case Rep#imo_digital_representation.creators of
+                    [] -> B3;
+                    Creators ->
+                        MappedC = lists:map(fun convert_agent/1, Creators),
+                        B3#{<<"creator">> => unwrap_single(MappedC)}
+                end,
+                %% Per-representation identifiers (e.g. dc:identifier inside WebResource)
+                B5 = case Rep#imo_digital_representation.identifiers of
+                    [] -> B4;
+                    RepIds ->
+                        MappedIds = lists:map(fun(#imo_identifier{value = IV, type = IT}) ->
+                            IdBase = #{<<"@type">> => <<"PropertyValue">>, <<"value">> => IV},
+                            maybe_put(<<"propertyID">>, IT, IdBase)
+                        end, RepIds),
+                        B4#{<<"identifier">> => unwrap_single(MappedIds)}
+                end,
+                %% Raw data source (dcterms:isFormatOf)
+                B6 = case Rep#imo_digital_representation.is_format_of of
+                    [] -> B5;
+                    RawUrls ->
+                        RawObjs = [#{<<"@id">> => RU} || RU <- RawUrls],
+                        B5#{<<"dcterms:isFormatOf">> => unwrap_single(RawObjs)}
+                end,
+                %% Paradata / documentation (dcterms:isReferencedBy) -> subjectOf CreativeWork
+                B7 = case Rep#imo_digital_representation.is_referenced_by of
+                    [] -> B6;
+                    ParaUrls ->
+                        ParaObjs = [#{<<"@id">> => PU, <<"@type">> => <<"CreativeWork">>} || PU <- ParaUrls],
+                        B6#{<<"subjectOf">> => unwrap_single(ParaObjs)}
+                end,
+                {true, B7}
+        end
+    end, Reps),
+    case Items of
         [] -> M;
-        _  ->
-            Pages = [#{<<"@type">> => <<"WebPage">>, <<"url">> => U} || U <- ShownAt],
-            M#{<<"subjectOf">> => unwrap_single(Pages)}
+        _  -> M#{<<"encoding">> => unwrap_single(Items)}
     end.
 
-%% @private — links to the related content-manifest-jsonld document via subjectOf.
-%% If subjectOf already contains isShownAt entries, the new entry is appended.
-add_content_manifest_subject(_Imo, M, ContentManifestUrl) ->
+%% @private -- maps digital_representations with relation=data_download
+%% to distribution/DataDownload (OpenAIRE oaire:file -- downloadable datasets).
+add_distribution(#imo_record{digital_representations = Reps}, M) ->
+    Items = lists:filtermap(fun
+        (#imo_digital_representation{uri = Uri, relation = data_download, formats = Fmts}) when Uri =/= undefined ->
+            Base = #{<<"@type">> => <<"DataDownload">>, <<"contentUrl">> => Uri},
+            Formats = [V || #imo_term{value = V} <- Fmts, V =/= undefined],
+            B1 = case Formats of
+                [F | _] -> Base#{<<"encodingFormat">> => F};
+                []      -> Base
+            end,
+            {true, B1};
+        (_) -> false
+    end, Reps),
+    case Items of
+        [] -> M;
+        _  -> M#{<<"distribution">> => unwrap_single(Items)}
+    end.
+
+
+%% @private - maps medium (dcterms:medium) to the manifest.
+%% Material of the CHO -- URI values become {@id}, text stays as string.
+add_material(#imo_record{medium = []}, M) -> M;
+add_material(#imo_record{medium = Ms}, M) ->
+    Values = lists:filtermap(fun
+        (#imo_term{uri = Uri}) when Uri =/= undefined -> {true, #{<<"@id">> => Uri}};
+        (#imo_term{value = V}) when V =/= undefined -> {true, V};
+        (_) -> false
+    end, Ms),
+    case Values of
+        [] -> M;
+        _  -> M#{<<"dcterms:medium">> => unwrap_single(Values)}
+    end.
+
+%% @private - maps EDM CHO extent (physical dimensions) to dcterms:extent.
+add_extent(#imo_record{extent = []}, M) -> M;
+add_extent(#imo_record{extent = Extent}, M) ->
+    M#{<<"dcterms:extent">> => unwrap_single(Extent)}.
+
+%% @private -- maps digital_representations with relation=web_page to subjectOf WebPage.
+%% These are landing / context pages (EDM isShownAt), not the dataset itself.
+add_web_pages_ref(#imo_record{digital_representations = Reps}, M) ->
+    Pages = lists:filtermap(fun
+        (#imo_digital_representation{uri = Uri, id = Id, relation = web_page}) ->
+            case case Uri of undefined -> Id; _ -> Uri end of
+                undefined -> false;
+                Url -> {true, #{<<"@type">> => <<"WebPage">>, <<"url">> => Url}}
+            end;
+        (_) -> false
+    end, Reps),
+    case Pages of
+        [] -> M;
+        _  -> M#{<<"subjectOf">> => unwrap_single(Pages)}
+    end.
+
+%% @private - appends content-manifest-jsonld link to subjectOf,
+%% preserving any existing is_shown_at entries.
+add_content_manifest_subject(#imo_record{source_schema = Schema}, M, ContentManifestUrl) ->
     ManifestEntry = #{
         <<"@id">> => ContentManifestUrl,
         <<"@type">> => <<"CreativeWork">>,
-        <<"encodingFormat">> => <<"application/ld+json">>
+        <<"encodingFormat">> => <<"application/ld+json">>,
+        <<"prov:wasDerivedFrom">> => #{
+            <<"@type">> => <<"prov:Entity">>,
+            <<"name">> => source_schema_label(Schema)
+        },
+        <<"prov:wasGeneratedBy">> => #{
+            <<"@type">> => <<"prov:Activity">>,
+            <<"name">> => <<"Metadata schema crosswalk">>,
+            <<"prov:wasAssociatedWith">> => #{
+                <<"@type">> => <<"prov:SoftwareAgent">>,
+                <<"name">> => <<"oz-worker metadata mapper">>
+            }
+        }
     },
     case maps:find(<<"subjectOf">>, M) of
         {ok, Existing} when is_list(Existing) ->
-            M#{<<"subjectOf">> => Existing ++ [ManifestEntry]};
+            M#{<<"subjectOf">> => [ManifestEntry | Existing]};
         {ok, Existing} when is_map(Existing) ->
             M#{<<"subjectOf">> => [Existing, ManifestEntry]};
         error ->
             M#{<<"subjectOf">> => ManifestEntry}
     end.
 
-%% @private — always set: mainEntityOfPage + includedInDataCatalog.
-%% The WebPage @id uses a #page fragment to distinguish it from the
-%% Dataset's @id — they are different entities (the data vs the page
-%% describing it).
-%%
-%% W3C PROV provenance is attached to the WebPage, not the Dataset:
-%% the Dataset itself wasn't generated by oz-worker — the metadata
-%% manifest describing it was. prov:wasDerivedFrom points to the
-%% source metadata record (EDM / DataCite / DC / OpenAIRE), and
-%% prov:wasGeneratedBy describes the schema crosswalk activity.
-add_catalog_and_page(#imo_record{source_schema = Schema}, M, PageUrl, ZoneName, ZoneUrl) ->
+%% @private - always emits mainEntityOfPage (WebPage) and includedInDataCatalog.
+add_catalog_and_page(_Imo, M, PageUrl, ZoneName, ZoneUrl) ->
     M#{
         <<"mainEntityOfPage">> => #{
             <<"@type">> => <<"WebPage">>,
-            <<"@id">> => <<PageUrl/binary, "#page">>,
-            <<"prov:wasDerivedFrom">> => #{
-                <<"@type">> => <<"prov:Entity">>,
-                <<"name">> => source_schema_label(Schema)
-            },
-            <<"prov:wasGeneratedBy">> => #{
-                <<"@type">> => <<"prov:Activity">>,
-                <<"name">> => <<"Metadata schema crosswalk">>,
-                <<"prov:wasAssociatedWith">> => #{
-                    <<"@type">> => <<"prov:SoftwareAgent">>,
-                    <<"name">> => <<"oz-worker metadata mapper">>
-                }
-            }
+            <<"@id">> => <<PageUrl/binary>>
         },
         <<"includedInDataCatalog">> => #{
             <<"@type">> => <<"DataCatalog">>,
@@ -425,11 +469,18 @@ add_catalog_and_page(#imo_record{source_schema = Schema}, M, PageUrl, ZoneName, 
         }
     }.
 
-%% @private — open access info, matching the original handle_web_discovery fields
+%% @private - hardcoded; all public shares are openly accessible, can be read by anyone
 add_access_info(_Imo, M) ->
     M#{
         <<"isAccessibleForFree">> => true,
-        <<"conditionsOfAccess">> => <<"Open access">>
+        <<"conditionsOfAccess">> => <<"Open access">>,
+        <<"dcterms:accessRights">> => #{
+            <<"@type">> => <<"DefinedTerm">>,
+            <<"@id">> => <<"http://purl.org/coar/access_right/c_abf2">>,
+            <<"name">> => <<"Open access">>,
+            <<"termCode">> => <<"c_abf2">>,
+            <<"inDefinedTermSet">> => <<"https://vocabularies.coar-repositories.org/access_rights/">>
+        }
     }.
 
 
@@ -437,20 +488,117 @@ add_access_info(_Imo, M) ->
 %%% Helpers
 %%%===================================================================
 
-%% @private — inline agent (flat, no @id references)
--spec agent_to_inline(#imo_agent{}) -> map().
-agent_to_inline(#imo_agent{name = Name, name_type = <<"Organizational">>}) ->
-    #{<<"@type">> => <<"Organization">>, <<"name">> => Name};
-agent_to_inline(#imo_agent{
-    name = Name, family_name = FN, given_name = GN, affiliation = Aff
+%% @private - inline publisher agent.
+%% Publishers are almost always organizations; when name_type is not
+%% explicitly "Personal", default to Organization.
+-spec convert_publisher(#imo_agent{}) -> map().
+convert_publisher(#imo_agent{name_type = <<"Personal">>} = Agent) ->
+    convert_agent(Agent);
+convert_publisher(Agent) ->
+    convert_agent(Agent#imo_agent{name_type = <<"Organizational">>}).
+
+
+%% @private - inline agent: emits all identifiers and all affiliations/
+-spec convert_agent(#imo_agent{}) -> map().
+convert_agent(#imo_agent{name = Name, name_type = <<"Organizational">>, identifiers = Ids, uri = Uri}) ->
+    Base = #{<<"@type">> => <<"Organization">>, <<"name">> => Name},
+    M1 = maybe_put(<<"url">>, Uri, Base),
+    M2 = case Ids of
+        [] -> M1;
+        _  ->
+            MappedIds = lists:map(fun convert_identifier/1, Ids),
+            M1#{<<"identifier">> => unwrap_single(MappedIds)}
+    end,
+    RorUrls = [normalize_ror_url(V) || #imo_agent_identifier{value = V, scheme = <<"ROR">>} <- Ids],
+    case RorUrls of
+        [] -> M2;
+        _  -> M2#{<<"sameAs">> => unwrap_single(RorUrls)}
+    end;
+convert_agent(#imo_agent{
+    name = Name, family_name = FN, given_name = GN,
+    identifiers = Ids, affiliations = Affs, uri = Uri
 }) ->
     Base = #{<<"@type">> => <<"Person">>, <<"name">> => Name},
     M1 = maybe_put(<<"familyName">>, FN, Base),
     M2 = maybe_put(<<"givenName">>, GN, M1),
-    case Aff of
-        undefined -> M2;
-        _ -> M2#{<<"affiliation">> => #{<<"@type">> => <<"Organization">>, <<"name">> => Aff}}
+    %% All affiliations, each with optional identifier
+    M3 = case Affs of
+        [] -> M2;
+        _  ->
+            MappedAffs = lists:map(fun convert_affiliation/1, Affs),
+            M2#{<<"affiliation">> => unwrap_single(MappedAffs)}
+    end,
+    %% All identifiers as PropertyValue list
+    M4 = case Ids of
+        [] -> M3;
+        _  ->
+            MappedIds = lists:map(fun convert_identifier/1, Ids),
+            M3#{<<"identifier">> => unwrap_single(MappedIds)}
+    end,
+    %% sameAs for ORCID URIs (Google Dataset Search compatibility)
+    OrcidUrls = [normalize_orcid_url(V) || #imo_agent_identifier{value = V, scheme = <<"ORCID">>} <- Ids],
+    M5 = case OrcidUrls of
+        [] -> M4;
+        _  -> M4#{<<"sameAs">> => unwrap_single(OrcidUrls)}
+    end,
+    maybe_put(<<"url">>, Uri, M5).
+
+%% @private - maps a single agent identifier to a PropertyValue.
+-spec convert_identifier(#imo_agent_identifier{}) -> map().
+convert_identifier(#imo_agent_identifier{value = V, scheme = S}) ->
+    NormValue = case S of
+        <<"ORCID">> -> normalize_orcid_url(V);
+        <<"ROR">>   -> normalize_ror_url(V);
+        _ -> V
+    end,
+    Base = #{<<"@type">> => <<"PropertyValue">>, <<"value">> => NormValue},
+    maybe_put(<<"propertyID">>, S, Base).
+
+%% @private - maps an affiliation to an Organization with optional identifier.
+-spec convert_affiliation(#imo_affiliation{}) -> map().
+convert_affiliation(#imo_affiliation{name = Name, identifier = Id, identifier_scheme = Scheme}) ->
+    Base = #{<<"@type">> => <<"Organization">>, <<"name">> => Name},
+    case Id of
+        undefined -> Base;
+        _ ->
+            NormId = case Scheme of
+                <<"ROR">> -> normalize_ror_url(Id);
+                _ -> Id
+            end,
+            IdObj = #{<<"@type">> => <<"PropertyValue">>, <<"value">> => NormId},
+            M1 = Base#{<<"identifier">> => maybe_put(<<"propertyID">>, Scheme, IdObj)},
+            case Scheme of
+                <<"ROR">> -> M1#{<<"sameAs">> => NormId};
+                _ -> M1
+            end
     end.
+
+
+%% @private - converts a geo_location to a Schema.org Place, if it has data
+-spec geo_location_to_place(#imo_geo_location{}) -> {true, map()} | false.
+geo_location_to_place(#imo_geo_location{place = undefined, point = undefined, box = undefined}) ->
+    false;
+geo_location_to_place(#imo_geo_location{place = Place, point = Point, box = Box}) ->
+    Base = #{<<"@type">> => <<"Place">>},
+    M1 = maybe_put(<<"name">>, Place, Base),
+    M2 = case Point of
+        {Lat, Lon} ->
+            M1#{<<"geo">> => #{
+                <<"@type">> => <<"GeoCoordinates">>,
+                <<"latitude">> => Lat,
+                <<"longitude">> => Lon
+            }};
+        undefined ->
+            case Box of
+                {WLon, ELon, SLat, NLat} ->
+                    M1#{<<"geo">> => #{
+                        <<"@type">> => <<"GeoShape">>,
+                        <<"box">> => iolist_to_binary(io_lib:format("~p ~p ~p ~p", [SLat, WLon, NLat, ELon]))
+                    }};
+                undefined -> M1
+            end
+    end,
+    {true, M2}.
 
 %% @private
 -spec normalize_doi_url(binary()) -> binary().
@@ -462,6 +610,26 @@ normalize_doi_url(Other) ->
     Other.
 
 %% @private
+-spec normalize_orcid_url(binary()) -> binary().
+normalize_orcid_url(<<"https://orcid.org/", _/binary>> = Url) -> Url;
+normalize_orcid_url(<<"http://orcid.org/", Id/binary>>) ->
+    <<"https://orcid.org/", Id/binary>>;
+normalize_orcid_url(Id) ->
+    <<"https://orcid.org/", Id/binary>>.
+
+%% @private
+-spec normalize_ror_url(binary()) -> binary().
+normalize_ror_url(<<"https://ror.org/", _/binary>> = Url) -> Url;
+normalize_ror_url(<<"http://ror.org/", Id/binary>>) ->
+    <<"https://ror.org/", Id/binary>>;
+normalize_ror_url(Id) ->
+    <<"https://ror.org/", Id/binary>>.
+
+%% @private -- wraps a value as {@id} if it looks like a URI, otherwise keeps as string.
+as_link_or_text(<<"http", _/binary>> = Uri) -> #{<<"@id">> => Uri};
+as_link_or_text(Text) -> Text.
+
+%% @private
 maybe_put(_K, undefined, M) -> M;
 maybe_put(K, V, M) -> M#{K => V}.
 
@@ -469,74 +637,16 @@ maybe_put(K, V, M) -> M#{K => V}.
 unwrap_single([Single]) -> Single;
 unwrap_single(List) -> List.
 
-%% @private — deduplicate rights values (maps and strings).
-%% EDM often has the same edm:rights URI on both WebResource and Aggregation.
--spec dedup_rights([map() | binary()]) -> [map() | binary()].
-dedup_rights(Values) ->
-    dedup_rights(Values, sets:new(), []).
-
-dedup_rights([], _Seen, Acc) ->
-    lists:reverse(Acc);
-dedup_rights([#{<<"@id">> := Uri} = V | Rest], Seen, Acc) ->
-    case sets:is_element(Uri, Seen) of
-        true -> dedup_rights(Rest, Seen, Acc);
-        false -> dedup_rights(Rest, sets:add_element(Uri, Seen), [V | Acc])
-    end;
-dedup_rights([Text | Rest], Seen, Acc) when is_binary(Text) ->
-    case sets:is_element(Text, Seen) of
-        true -> dedup_rights(Rest, Seen, Acc);
-        false -> dedup_rights(Rest, sets:add_element(Text, Seen), [Text | Acc])
-    end.
-
-%% @private — always includes prov prefix; dcterms added when needed.
+%% @private - always includes all three vocabulary prefixes:
+%% schema.org (default), dcterms, and prov.
 -spec build_context(#imo_record{}) -> map().
-build_context(#imo_record{rights = R, relations = Rel, coverage = C})
-  when R =/= [] orelse Rel =/= [] orelse C =/= [] ->
+build_context(_Imo) ->
     #{<<"@vocab">> => <<"https://schema.org/">>,
       <<"dcterms">> => <<"http://purl.org/dc/terms/">>,
-      <<"prov">> => <<"http://www.w3.org/ns/prov#">>};
-build_context(_) ->
-    #{<<"@vocab">> => <<"https://schema.org/">>,
       <<"prov">> => <<"http://www.w3.org/ns/prov#">>}.
 
-%% @private — human-readable label for the source metadata schema.
--spec source_schema_label(atom()) -> binary().
-source_schema_label(dc) -> <<"Dublin Core (oai_dc) metadata record">>;
-source_schema_label(datacite) -> <<"DataCite metadata record">>;
-source_schema_label(openaire) -> <<"OpenAIRE metadata record">>;
-source_schema_label(edm) -> <<"EDM (Europeana Data Model) metadata record">>.
-
 %% @private
--spec is_url(binary()) -> boolean().
-is_url(<<"http://", _/binary>>) -> true;
-is_url(<<"https://", _/binary>>) -> true;
-is_url(_) -> false.
+-spec source_schema_label(atom()) -> binary().
+source_schema_label(Schema) -> atom_to_binary(Schema).
 
-%% @private — checks if a format value looks like a MIME type (contains "/").
--spec is_mime_type(binary()) -> boolean().
-is_mime_type(V) -> binary:match(V, <<"/">>) =/= nomatch.
 
-%% @private — guesses MIME type from URL file extension.
-%% Returns {ok, MimeType} or error if the extension is unknown.
--spec guess_encoding_format(binary()) -> {ok, binary()} | error.
-guess_encoding_format(Url) ->
-    [Path | _] = binary:split(Url, [<<"?">>, <<"#">>]),
-    Ext = string:lowercase(filename:extension(binary_to_list(Path))),
-    case Ext of
-        ".glb"  -> {ok, <<"model/gltf-binary">>};
-        ".gltf" -> {ok, <<"model/gltf+json">>};
-        ".obj"  -> {ok, <<"model/obj">>};
-        ".stl"  -> {ok, <<"model/stl">>};
-        ".ply"  -> {ok, <<"application/x-ply">>};
-        ".pdf"  -> {ok, <<"application/pdf">>};
-        ".jpg"  -> {ok, <<"image/jpeg">>};
-        ".jpeg" -> {ok, <<"image/jpeg">>};
-        ".png"  -> {ok, <<"image/png">>};
-        ".tiff" -> {ok, <<"image/tiff">>};
-        ".tif"  -> {ok, <<"image/tiff">>};
-        ".csv"  -> {ok, <<"text/csv">>};
-        ".json" -> {ok, <<"application/json">>};
-        ".xml"  -> {ok, <<"application/xml">>};
-        ".zip"  -> {ok, <<"application/zip">>};
-        _ -> error
-    end.

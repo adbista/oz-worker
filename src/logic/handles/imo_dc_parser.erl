@@ -6,7 +6,7 @@
 %%% @end
 %%%-------------------------------------------------------------------
 %%% @doc
-%%% Parser: Dublin Core (oai_dc) parsed XML → imo_record.
+%%% Parser: Dublin Core (oai_dc) parsed XML -> imo_record.
 %%%
 %%% Accepts root element: <metadata> or <oai_dc:dc>.
 %%% All 15 DC elements are handled. Each can appear 0..N times.
@@ -17,6 +17,8 @@
 
 -include("metadata/imo.hrl").
 -include_lib("xmerl/include/xmerl.hrl").
+
+-import(imo_parser_helpers, [extract_text/1, get_attr_value/2]).
 
 -export([parse/1]).
 
@@ -42,72 +44,194 @@ parse(_) ->
 %% @private
 -spec process_dc_element(term(), #imo_record{}) -> #imo_record{}.
 process_dc_element(#xmlElement{name = 'dc:identifier', content = TC}, Imo) ->
-    Imo#imo_record{identifiers = Imo#imo_record.identifiers ++ [
-        #imo_identifier{value = extract_text(TC)}
-    ]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V ->
+            Type = case is_url(V) of true -> <<"URL">>; false -> undefined end,
+            Imo#imo_record{identifiers = [
+                #imo_identifier{value = V, type = Type} | Imo#imo_record.identifiers
+            ]}
+    end;
 
-process_dc_element(#xmlElement{name = 'dc:title', content = TC}, Imo) ->
-    Imo#imo_record{titles = Imo#imo_record.titles ++ [
-        #imo_title{value = extract_text(TC)}
-    ]};
+%% Only the first dc:title is kept as the dataset name.
+process_dc_element(#xmlElement{name = 'dc:title'}, #imo_record{titles = [_ | _]} = Imo) ->
+    Imo;
+process_dc_element(#xmlElement{name = 'dc:title', attributes = Attrs, content = TC}, Imo) ->
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V ->
+            Lang = get_attr_value('xml:lang', Attrs),
+            Imo#imo_record{titles = [#imo_title{value = V, lang = Lang}]}
+    end;
 
 process_dc_element(#xmlElement{name = 'dc:creator', content = TC}, Imo) ->
-    Imo#imo_record{creators = Imo#imo_record.creators ++ [
-        #imo_agent{name = extract_text(TC)}
-    ]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V -> Imo#imo_record{creators = [make_agent(V) | Imo#imo_record.creators]}
+    end;
 
 process_dc_element(#xmlElement{name = 'dc:contributor', content = TC}, Imo) ->
-    Imo#imo_record{contributors = Imo#imo_record.contributors ++ [
-        #imo_agent{name = extract_text(TC)}
-    ]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V -> Imo#imo_record{contributors = [make_agent(V) | Imo#imo_record.contributors]}
+    end;
 
-process_dc_element(#xmlElement{name = 'dc:subject', content = TC}, Imo) ->
-    Imo#imo_record{subjects = Imo#imo_record.subjects ++ [extract_text(TC)]};
+process_dc_element(#xmlElement{name = 'dc:subject', attributes = Attrs, content = TC}, Imo) ->
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V ->
+            Lang = get_attr_value('xml:lang', Attrs),
+            Subj = case is_url(V) of
+                true  -> #imo_subject{value = V, lang = Lang, value_uri = V};
+                false -> #imo_subject{value = V, lang = Lang}
+            end,
+            Imo#imo_record{subjects = [Subj | Imo#imo_record.subjects]}
+    end;
 
+%% Only the first description is kept.
+process_dc_element(#xmlElement{name = 'dc:description'}, #imo_record{descriptions = [_ | _]} = Imo) ->
+    Imo;
 process_dc_element(#xmlElement{name = 'dc:description', content = TC}, Imo) ->
-    Imo#imo_record{descriptions = Imo#imo_record.descriptions ++ [
-        #imo_description{value = extract_text(TC)}
-    ]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V -> Imo#imo_record{descriptions = [#imo_description{value = V}]}
+    end;
 
 process_dc_element(#xmlElement{name = 'dc:publisher', content = TC}, Imo) ->
-    Imo#imo_record{publishers = Imo#imo_record.publishers ++ [extract_text(TC)]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V -> Imo#imo_record{publishers = [make_agent(V) | Imo#imo_record.publishers]}
+    end;
 
 process_dc_element(#xmlElement{name = 'dc:date', content = TC}, Imo) ->
-    Imo#imo_record{dates = Imo#imo_record.dates ++ [
-        #imo_date{value = extract_text(TC)}
-    ]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V -> Imo#imo_record{dates = [#imo_date{value = V} | Imo#imo_record.dates]}
+    end;
 
 process_dc_element(#xmlElement{name = 'dc:type', content = TC}, Imo) ->
-    Imo#imo_record{resource_type = #imo_resource_type{value = extract_text(TC)}};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V ->
+            RT = case is_url(V) of
+                true  -> #imo_resource_type{value = V, uri = V};
+                false -> #imo_resource_type{value = V}
+            end,
+            Imo#imo_record{resource_types = [RT | Imo#imo_record.resource_types]}
+    end;
 
 process_dc_element(#xmlElement{name = 'dc:format', content = TC}, Imo) ->
-    Imo#imo_record{formats = Imo#imo_record.formats ++ [extract_text(TC)]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V -> Imo#imo_record{formats = [make_term(V) | Imo#imo_record.formats]}
+    end;
 
 process_dc_element(#xmlElement{name = 'dc:source', content = TC}, Imo) ->
-    Imo#imo_record{sources = Imo#imo_record.sources ++ [extract_text(TC)]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V -> Imo#imo_record{sources = [make_term(V) | Imo#imo_record.sources]}
+    end;
 
 process_dc_element(#xmlElement{name = 'dc:language', content = TC}, Imo) ->
-    Imo#imo_record{languages = Imo#imo_record.languages ++ [extract_text(TC)]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V -> Imo#imo_record{languages = [make_term(V) | Imo#imo_record.languages]}
+    end;
 
 process_dc_element(#xmlElement{name = 'dc:relation', content = TC}, Imo) ->
-    Imo#imo_record{relations = Imo#imo_record.relations ++ [extract_text(TC)]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V ->
+            IdType = case is_url(V) of true -> <<"URL">>; false -> undefined end,
+            Imo#imo_record{relations = [
+                #imo_related_resource{value = V, identifier_type = IdType}
+                | Imo#imo_record.relations
+            ]}
+    end;
 
 process_dc_element(#xmlElement{name = 'dc:coverage', content = TC}, Imo) ->
-    Imo#imo_record{coverage = Imo#imo_record.coverage ++ [extract_text(TC)]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V -> Imo#imo_record{coverage = [make_term(V) | Imo#imo_record.coverage]}
+    end;
 
 process_dc_element(#xmlElement{name = 'dc:rights', content = TC}, Imo) ->
-    Imo#imo_record{rights = Imo#imo_record.rights ++ [
-        #imo_rights{text = extract_text(TC)}
-    ]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V ->
+            R = case is_url(V) of
+                true  -> #imo_rights{uri = V};
+                false -> #imo_rights{text = V}
+            end,
+            Imo#imo_record{rights = [R | Imo#imo_record.rights]}
+    end;
 
-%% Ignore whitespace text nodes and unknown elements
+%% Ignore unknown elements and whitespace
 process_dc_element(_, Imo) ->
     Imo.
 
 
+%%%===================================================================
+%%% URL / identifier detection helpers
+%%%===================================================================
+
 %% @private
--spec extract_text([term()]) -> binary().
-extract_text(Content) ->
-    list_to_binary(lists:flatten([
-        V || #xmlText{value = V} <- Content
-    ])).
+%% Detects whether a raw DC text value looks like a URL.
+-spec is_url(binary()) -> boolean().
+is_url(<<"https://", _/binary>>) -> true;
+is_url(<<"http://", _/binary>>) -> true;
+is_url(_) -> false.
+
+%% @private
+%% Wraps a text value in #imo_term{}, populating the uri field when it looks like a URL.
+-spec make_term(binary()) -> #imo_term{}.
+make_term(V) ->
+    case is_url(V) of
+        true  -> #imo_term{value = V, uri = V};
+        false -> #imo_term{value = V}
+    end.
+
+%% @private
+%% Builds an #imo_agent{} from raw DC text.
+%% When the value is a URL, also checks whether it is an ORCID or ROR identifier.
+-spec make_agent(binary()) -> #imo_agent{}.
+make_agent(V) ->
+    case is_url(V) of
+        false ->
+            #imo_agent{name = V};
+        true ->
+            case detect_agent_identifier(V) of
+                undefined ->
+                    #imo_agent{name = V, uri = V};
+                {NameType, AgentId} ->
+                    #imo_agent{name = V, uri = V, name_type = NameType, identifiers = [AgentId]}
+            end
+    end.
+
+%% @private
+%% Checks a URL for known identifier patterns (ORCID, ROR).
+-spec detect_agent_identifier(binary()) -> {binary(), #imo_agent_identifier{}} | undefined.
+detect_agent_identifier(Url) ->
+    Lower = string:lowercase(Url),
+    case binary:match(Lower, <<"orcid">>) of
+        {_, _} ->
+            {<<"Personal">>, #imo_agent_identifier{
+                value = Url,
+                scheme = <<"ORCID">>,
+                scheme_uri = <<"https://orcid.org">>
+            }};
+        nomatch ->
+            case binary:match(Lower, <<"ror.org">>) of
+                {_, _} ->
+                    {<<"Organizational">>, #imo_agent_identifier{
+                        value = Url,
+                        scheme = <<"ROR">>,
+                        scheme_uri = <<"https://ror.org">>
+                    }};
+                nomatch ->
+                    undefined
+            end
+    end.
+
+
+

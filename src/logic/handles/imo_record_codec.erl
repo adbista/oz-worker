@@ -41,7 +41,7 @@ encode(#imo_record{} = Imo) ->
 %%--------------------------------------------------------------------
 %% @doc
 %% Decodes a binary string back to an #imo_record{} (or undefined).
-%% Returns `undefined` on any decode failure — this is safe because
+%% Returns `undefined` on any decode failure - this is safe because
 %% a cache miss will trigger recomputation from raw metadata.
 %% @end
 %%--------------------------------------------------------------------

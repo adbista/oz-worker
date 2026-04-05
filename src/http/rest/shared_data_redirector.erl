@@ -65,15 +65,6 @@ handle(ObjectId, Req) ->
     case Result of
         {ok, ProviderId} ->
             TargetUrl = build_provider_rest_endpoint(ProviderId, ObjectId, Req),
-            UserAgent = cowboy_req:header(<<"user-agent">>, Req, <<"undefined">>),
-            AcceptHeader = cowboy_req:header(<<"accept">>, Req, <<"not set">>),
-            RequestPath = cowboy_req:path(Req),
-            ?warning("Shared data redirect:~n"
-                "  Request path: ~s~n"
-                "  User-Agent: ~s~n"
-                "  Accept header: ~s~n"
-                "  Redirect target: ~s",
-                [RequestPath, UserAgent, AcceptHeader, TargetUrl]),
             #rest_resp{code = ?HTTP_307_TEMPORARY_REDIRECT, headers = #{
                 ?HDR_LOCATION => TargetUrl
             }};

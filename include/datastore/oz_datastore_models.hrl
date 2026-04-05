@@ -385,6 +385,21 @@ end).
     creation_time = od_handle:current_timestamp() :: od_handle:timestamp_seconds(),
     creator = undefined :: undefined | aai:subject(),
 
+    %% Pre-computed Schema.org JSON-LD manifest (as a JSON binary).
+    %% Cached to avoid re-parsing raw XML metadata on every landing-page request.
+    %% Recomputed when metadata changes or when the pipeline version advances.
+    manifest_jsonld = undefined :: undefined | binary(),
+    %% Version of the metadata pipeline (parsers + converter) that produced
+    %% the cached manifest_jsonld. Compared against
+    %% imo_to_manifest_jsonld:version() to detect stale cache entries.
+    manifest_jsonld_version = 0 :: non_neg_integer(),
+
+    %% Serialised #imo_record{} (via imo_record_codec) — the intermediate
+    %% metadata object produced during manifest generation.
+    %% Stored so that downstream consumers can access the structured
+    %% IMO without re-parsing the raw XML metadata.
+    imo = <<>> :: binary(),
+
     % Marks that the record's effective relations are not up to date.
     bottom_up_dirty = false :: boolean()
 }).

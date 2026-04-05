@@ -174,7 +174,9 @@ get(#el_req{gri = #gri{aspect = instance, scope = protected}}, Handle) ->
     #od_handle{handle_service = HandleService, public_handle = PublicHandle,
         resource_type = ResourceType, resource_id = ResourceId,
         metadata = Metadata, metadata_schema = MetadataSchema,
-        timestamp = Timestamp, creation_time = CreationTime, creator = Creator
+        timestamp = Timestamp, creation_time = CreationTime, creator = Creator,
+        manifest_jsonld = ManifestJsonLd,
+        imo = Imo
     } = Handle,
     {ok, #{
         <<"handleServiceId">> => HandleService,
@@ -185,14 +187,18 @@ get(#el_req{gri = #gri{aspect = instance, scope = protected}}, Handle) ->
         <<"metadataSchema">> => MetadataSchema,
         <<"timestamp">> => Timestamp,
         <<"creationTime">> => CreationTime,
-        <<"creator">> => Creator
+        <<"creator">> => Creator,
+        <<"manifestJsonLd">> => ManifestJsonLd,
+        <<"imo">> => Imo
     }};
 get(#el_req{gri = #gri{aspect = instance, scope = public}}, Handle) ->
     #od_handle{
         handle_service = HandleServiceId, public_handle = PublicHandle,
         resource_type = ResourceType, resource_id = ResourceId,
         metadata = Metadata, metadata_schema = MetadataSchema,
-        timestamp = Timestamp, creation_time = CreationTime
+        timestamp = Timestamp, creation_time = CreationTime,
+        manifest_jsonld = ManifestJsonLd,
+        imo = Imo
     } = Handle,
     {ok, #{
         <<"handleServiceId">> => HandleServiceId,
@@ -202,7 +208,9 @@ get(#el_req{gri = #gri{aspect = instance, scope = public}}, Handle) ->
         <<"metadata">> => Metadata,
         <<"metadataSchema">> => MetadataSchema,
         <<"timestamp">> => Timestamp,
-        <<"creationTime">> => CreationTime
+        <<"creationTime">> => CreationTime,
+        <<"manifestJsonLd">> => ManifestJsonLd,
+        <<"imo">> => Imo
     }};
 
 get(#el_req{gri = #gri{aspect = users}}, Handle) ->
@@ -662,6 +670,7 @@ create_handle_unsafe(ShareId, Req = #el_req{gri = GRI, auth = Auth, data = Data}
 
     share_registry:report_handle_created_for(ShareId, InitialShareRecord, HandleId, PublicHandle),
     handle_registry:report_created(MetadataSchema, HandleServiceId, HandleId, CreationTime),
+    handle_manifest_jsonld:generate(HandleId),
     {true, {FetchedHandle, Rev}} = fetch_entity(#gri{aspect = instance, id = HandleId}),
     {ok, resource, {GRI#gri{id = HandleId}, {FetchedHandle, Rev}}}.
 
@@ -696,6 +705,12 @@ update_handle_unsafe(HandleId, ShareId, Data) ->
     end),
     % every handle modification must be reflected in the handle registry
     handle_registry:report_updated(MetadataSchema, HandleService, HandleId, PreviousTimestamp, CurrentTimestamp),
+    try
+        handle_manifest_jsonld:generate(HandleId)
+    catch Class:Reason:Stacktrace ->
+        ?warning_exception("Failed to generate manifest JSON-LD for handle ~s", [HandleId],
+            Class, Reason, Stacktrace)
+    end,
     % TODO VFS-7454 currently not supported by the handle proxy implementation
     % handle_proxy:modify_handle(HandleId, FinalRawMetadata).
     ok.

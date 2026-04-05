@@ -6,9 +6,10 @@
 %%% @end
 %%%-------------------------------------------------------------------
 %%% @doc
-%%% NOTE: Signposting linkset/link-building logic has been moved to oneprovider.
-%%% Only build_landing_url/2 and build_cite_as_data/1 are kept here because
-%%% handle_web_discovery still uses them.
+%%% Builds signposting-related URLs for public shares.
+%%%
+%%% All URLs are built using the canonical Onezone domain (oz_worker:get_url())
+%%% and are therefore stable regardless of the incoming request's Host header.
 %%% @end
 %%%-------------------------------------------------------------------
 -module(handle_signposting).
@@ -20,9 +21,9 @@
 
 
 -export([
-    build_linkset_link_header/2,
-    build_linkset_redirect_url/2,
-    build_content_manifest_jsonld_redirect_url/2
+    build_linkset_link_header/1,
+    build_linkset_redirect_url/1,
+    build_content_manifest_jsonld_redirect_url/1
 ]).
 
 %%%===================================================================
@@ -35,10 +36,10 @@
 %% on oneprovider (via shares/data redirector).
 %% @end
 %%--------------------------------------------------------------------
--spec build_linkset_link_header(od_share:id(), cowboy_req:req()) ->
+-spec build_linkset_link_header(od_share:id()) ->
     #{binary() => binary()}.
-build_linkset_link_header(ShareId, Req) ->
-    LinksetUrl = build_linkset_redirect_url(ShareId, Req),
+build_linkset_link_header(ShareId) ->
+    LinksetUrl = build_linkset_redirect_url(ShareId),
     #{<<"link">> => <<"<", LinksetUrl/binary, ">; rel=\"linkset\"; type=\"application/linkset+json\"">>}.
 
 %%--------------------------------------------------------------------
@@ -47,9 +48,9 @@ build_linkset_link_header(ShareId, Req) ->
 %% to oneprovider: /api/v3/onezone/shares/data/{objectid}/linkset
 %% @end
 %%--------------------------------------------------------------------
--spec build_linkset_redirect_url(od_share:id(), cowboy_req:req()) -> binary().
-build_linkset_redirect_url(ShareId, Req) ->
-    BaseUrl = build_base_url(Req),
+-spec build_linkset_redirect_url(od_share:id()) -> binary().
+build_linkset_redirect_url(ShareId) ->
+    BaseUrl = oz_worker:get_url(),
     case od_share:get(ShareId) of
         {ok, #document{value = #od_share{
             space = SpaceId,
@@ -68,7 +69,6 @@ build_linkset_redirect_url(ShareId, Req) ->
         {error, _} ->
             <<BaseUrl/binary, "/share/", ShareId/binary, "/linkset">>
     end.
-
 %%--------------------------------------------------------------------
 %% @doc
 %% Builds the content-manifest-jsonld URL that goes through the shares/data
@@ -76,9 +76,9 @@ build_linkset_redirect_url(ShareId, Req) ->
 %% /api/v3/onezone/shares/data/{objectid}/content-manifest-jsonld
 %% @end
 %%--------------------------------------------------------------------
--spec build_content_manifest_jsonld_redirect_url(od_share:id(), cowboy_req:req()) -> binary().
-build_content_manifest_jsonld_redirect_url(ShareId, Req) ->
-    BaseUrl = build_base_url(Req),
+-spec build_content_manifest_jsonld_redirect_url(od_share:id()) -> binary().
+build_content_manifest_jsonld_redirect_url(ShareId) ->
+    BaseUrl = oz_worker:get_url(),
     case od_share:get(ShareId) of
         {ok, #document{value = #od_share{
             space = SpaceId,
@@ -97,11 +97,3 @@ build_content_manifest_jsonld_redirect_url(ShareId, Req) ->
         {error, _} ->
             <<BaseUrl/binary, "/share/", ShareId/binary, "/content-manifest-jsonld">>
     end.
-
-%%%===================================================================
-%%% Internal helpers
-%%%===================================================================
-
--spec build_base_url(cowboy_req:req()) -> binary().
-build_base_url(Req) ->
-    <<"https://", (cowboy_req:host(Req))/binary>>.

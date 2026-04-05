@@ -6,17 +6,18 @@
 %%% @end
 %%%-------------------------------------------------------------------
 %%% @doc
-%%% Parser: EDM / Eureka3D parsed XML → imo_record.
+%%% Parser: EDM / Eureka3D parsed XML -> imo_record.
 %%%
 %%% Accepts root element: <rdf:RDF>.
 %%% Decomposes EDM structure into semantic IMO fields:
-%%%   edm:ProvidedCHO  → titles, alternative_titles, identifiers, creators,
+%%%   edm:ProvidedCHO  -> titles, identifiers, creators,
 %%%                      contributors, publishers, subjects, descriptions,
-%%%                      languages, dates, rights, resource_type, formats,
+%%%                      languages, dates, rights, resource_types, formats,
 %%%                      sources, relations, coverage, spatial, temporal,
-%%%                      is_part_of
-%%%   edm:WebResource  → descriptions (→ distribution.description), formats, rights
-%%%   ore:Aggregation  → publishers, content_urls, rights
+%%%                      medium, extent
+%%%   edm:WebResource  -> digital_representations of the provided CHO (per-resource descriptions,
+%%%                      formats, rights, creators, identifiers, etc.)
+%%%   ore:Aggregation  -> publishers (dataProvider/provider), rights (edm:rights)
 %%% @end
 %%%-------------------------------------------------------------------
 -module(imo_edm_parser).
@@ -25,12 +26,23 @@
 -include("metadata/imo.hrl").
 -include_lib("xmerl/include/xmerl.hrl").
 
+-import(imo_parser_helpers, [
+    extract_text/1, get_attr_value/2, normalize_empty/1,
+    get_rdf_resource/1, get_rdf_about/1,
+    parse_text_uri_term/2, parse_text_uri_agent/2
+]).
+
 -export([parse/1]).
 
 
 -spec parse(#xmlElement{}) -> {ok, #imo_record{}} | {error, invalid_metadata}.
 parse(#xmlElement{name = 'rdf:RDF', content = Children}) ->
-    Imo = lists:foldl(fun process_rdf_child/2, #imo_record{source_schema = edm}, Children),
+    %% First pass: extract URI -> relation mapping from ore:Aggregation
+    %% (edm:isShownAt, edm:isShownBy, edm:object)
+    RelMap = build_relation_map(Children),
+    %% Second pass: process all elements using the relation map
+    Imo = lists:foldl(fun(Child, Acc) -> process_rdf_child(Child, Acc, RelMap) end,
+        #imo_record{source_schema = edm}, Children),
     {ok, Imo};
 parse(_) ->
     {error, invalid_metadata}.
@@ -41,33 +53,41 @@ parse(_) ->
 %%%===================================================================
 
 %% @private
--spec process_rdf_child(term(), #imo_record{}) -> #imo_record{}.
+-spec process_rdf_child(term(), #imo_record{}, map()) -> #imo_record{}.
 
 %% <edm:ProvidedCHO rdf:about="...">...</edm:ProvidedCHO>
-%% rdf:about is NOT added to identifiers — it is a system URI (typically
-%% the public handle URL, set by the metadata plugin) already captured
-%% as @id and url in the JSON-LD output. dc:identifier inside ProvidedCHO
-%% carries the actual metadata identifier.
-process_rdf_child(#xmlElement{name = 'edm:ProvidedCHO', content = Children}, Imo) ->
-    lists:foldl(fun process_provided_cho_child/2, Imo, Children);
+%% The rdf:about URI is the primary identifier of the Cultural Heritage Object.
+process_rdf_child(#xmlElement{name = 'edm:ProvidedCHO', attributes = Attrs, content = Children}, Imo, _RelMap) ->
+    Imo1 = case get_rdf_about(Attrs) of
+        undefined -> Imo;
+        ChoId ->
+            Imo#imo_record{identifiers = [
+                #imo_identifier{value = ChoId, is_primary = true}
+                | Imo#imo_record.identifiers
+            ]}
+    end,
+    lists:foldl(fun process_provided_cho_child/2, Imo1, Children);
 
-%% <edm:WebResource rdf:about="...">...</edm:WebResource>
-%% rdf:about on WebResource is an RDF node identifier, not a download link.
-%% The actual downloadable representation comes from edm:isShownBy in
-%% ore:Aggregation. Adding rdf:about here would duplicate that entry.
-%% WebResource properties (dc:description, dc:type, edm:rights) are still
-%% parsed and attached to distributions via the converter.
-process_rdf_child(#xmlElement{name = 'edm:WebResource', content = Children}, Imo) ->
-    lists:foldl(fun process_web_resource_child/2, Imo, Children);
+%% <edm:WebResource>...</edm:WebResource>
+%% Each WebResource is parsed into a separate #imo_digital_representation{}.
+%% RelMap (built from ore:Aggregation) maps URI -> web_page | media_object.
+%% If this WebResource's URI is not in the map, it defaults to media_object
+%% (a standalone digital file not explicitly referenced in the aggregation).
+process_rdf_child(#xmlElement{name = 'edm:WebResource', attributes = Attrs, content = Children}, Imo, RelMap) ->
+    WrId = get_rdf_about(Attrs),
+    Relation = maps:get(WrId, RelMap, media_object),
+    Rep0 = #imo_digital_representation{id = WrId, relation = Relation},
+    Rep = lists:foldl(fun process_web_resource_child/2, Rep0, Children),
+    Imo#imo_record{
+        digital_representations = [Rep | Imo#imo_record.digital_representations]
+    };
 
-%% <ore:Aggregation rdf:about="...">
-%% rdf:about on Aggregation is ignored — it is a system-generated value
-%% (typically handle + "_AGG") with no discovery value for Schema.org.
-process_rdf_child(#xmlElement{name = 'ore:Aggregation', attributes = _Attrs, content = Children}, Imo) ->
+%% <ore:Aggregation>
+process_rdf_child(#xmlElement{name = 'ore:Aggregation', content = Children}, Imo, _RelMap) ->
     lists:foldl(fun process_aggregation_child/2, Imo, Children);
 
 %% Ignore other top-level elements
-process_rdf_child(_, Imo) ->
+process_rdf_child(_, Imo, _RelMap) ->
     Imo.
 
 
@@ -79,184 +99,390 @@ process_rdf_child(_, Imo) ->
 -spec process_provided_cho_child(term(), #imo_record{}) -> #imo_record{}.
 
 %% <dc:title xml:lang="en">Title</dc:title>
+%% Only the first dc:title is kept as the dataset name.
+process_provided_cho_child(#xmlElement{name = 'dc:title'}, #imo_record{titles = [_ | _]} = Imo) ->
+    Imo;
 process_provided_cho_child(#xmlElement{name = 'dc:title', attributes = Attrs, content = TC}, Imo) ->
-    Lang = get_attr_value('xml:lang', Attrs),
-    Imo#imo_record{titles = Imo#imo_record.titles ++ [
-        #imo_title{value = extract_text(TC), lang = Lang}
-    ]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V ->
+            Lang = get_attr_value('xml:lang', Attrs),
+            Imo#imo_record{titles = [#imo_title{value = V, lang = Lang}]}
+    end;
 
 %% <dc:type>book</dc:type> or <dc:type rdf:resource="http://vocab.../"/>
-%% Maps to resource_type.value (text) and/or resource_type.uri (reference).
-%% Distinct from edm:type which is the general media category.
-%% Both are emitted as additionalType by the converter, with dedup.
 process_provided_cho_child(#xmlElement{name = 'dc:type', attributes = Attrs, content = TC}, Imo) ->
     Text = extract_text(TC),
     Uri = get_rdf_resource(Attrs),
     Value = case Text of <<>> -> undefined; _ -> Text end,
-    Imo#imo_record{resource_type = case Imo#imo_record.resource_type of
-        undefined ->
-            #imo_resource_type{value = Value, uri = Uri};
-        #imo_resource_type{} = Existing ->
-            E1 = case Value of
-                undefined -> Existing;
-                _ -> Existing#imo_resource_type{value = Value}
-            end,
-            case Uri of
-                undefined -> E1;
-                _ -> E1#imo_resource_type{uri = Uri}
-            end
-    end};
+    case {Value, Uri} of
+        {undefined, undefined} -> Imo;
+        _ ->
+            Imo#imo_record{resource_types = [
+                #imo_resource_type{value = Value, uri = Uri}
+                | Imo#imo_record.resource_types
+            ]}
+    end;
 
 %% <dc:language>deu</dc:language> or <dc:language rdf:resource="http://lexvo.org/..."/>
 process_provided_cho_child(#xmlElement{name = 'dc:language', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{languages = Imo#imo_record.languages ++ [extract_text_or_resource(TC, Attrs)]};
+    case parse_text_uri_term(Attrs, TC) of
+        skip -> Imo;
+        Term -> Imo#imo_record{languages = [Term | Imo#imo_record.languages]}
+    end;
 
 %% <edm:type>TEXT</edm:type>
-%% Maps to resource_type.general — the broad EDM category (TEXT, IMAGE,
-%% SOUND, VIDEO, 3D). Europeana notes this refers to the digital medium,
-%% not the original CHO. The converter filters it against @type to avoid
-%% emitting "Dataset" as additionalType when it's already a declared @type.
 process_provided_cho_child(#xmlElement{name = 'edm:type', content = TC}, Imo) ->
-    General = extract_text(TC),
-    Imo#imo_record{resource_type = case Imo#imo_record.resource_type of
-        undefined ->
-            #imo_resource_type{general = General};
-        #imo_resource_type{} = Existing ->
-            Existing#imo_resource_type{general = General}
-    end};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        General ->
+            Imo#imo_record{resource_types = [
+                #imo_resource_type{general = General}
+                | Imo#imo_record.resource_types
+            ]}
+    end;
 
 %% <dcterms:isPartOf>EUreka3D</dcterms:isPartOf> or rdf:resource
 process_provided_cho_child(#xmlElement{name = 'dcterms:isPartOf', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{is_part_of = Imo#imo_record.is_part_of ++ [extract_text_or_resource(TC, Attrs)]};
+    case parse_text_uri_term(Attrs, TC) of
+        skip -> Imo;
+        #imo_term{value = Val} ->
+            Imo#imo_record{relations = [
+                #imo_related_resource{value = Val, relation_type = <<"IsPartOf">>}
+                | Imo#imo_record.relations
+            ]}
+    end;
 
 %% <dc:identifier>some/internal/identifier/123456</dc:identifier>
 process_provided_cho_child(#xmlElement{name = 'dc:identifier', content = TC}, Imo) ->
-    Imo#imo_record{identifiers = Imo#imo_record.identifiers ++ [
-        #imo_identifier{value = extract_text(TC)}
-    ]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V ->
+            Imo#imo_record{identifiers = [
+                #imo_identifier{value = V}
+                | Imo#imo_record.identifiers
+            ]}
+    end;
 
-%% <dc:description>...</dc:description> inside ProvidedCHO
-process_provided_cho_child(#xmlElement{name = 'dc:description', content = TC}, Imo) ->
-    Imo#imo_record{descriptions = Imo#imo_record.descriptions ++ [
-        #imo_description{value = extract_text(TC)}
-    ]};
+%% <dc:description xml:lang="en">...</dc:description> inside ProvidedCHO
+%% Only the first description is kept.
+process_provided_cho_child(#xmlElement{name = 'dc:description'}, #imo_record{descriptions = [_ | _]} = Imo) ->
+    Imo;
+process_provided_cho_child(#xmlElement{name = 'dc:description', attributes = Attrs, content = TC}, Imo) ->
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V ->
+            Lang = get_attr_value('xml:lang', Attrs),
+            Imo#imo_record{descriptions = [#imo_description{value = V, lang = Lang}]}
+    end;
 
 %% <dc:creator>Author Name</dc:creator> or <dc:creator rdf:resource="http://viaf.org/..."/>
 process_provided_cho_child(#xmlElement{name = 'dc:creator', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{creators = Imo#imo_record.creators ++ [
-        #imo_agent{name = extract_text_or_resource(TC, Attrs)}
-    ]};
+    case parse_text_uri_agent(Attrs, TC) of
+        skip -> Imo;
+        Agent -> Imo#imo_record{creators = [Agent | Imo#imo_record.creators]}
+    end;
 
 %% <dc:contributor>Contributor</dc:contributor> or <dc:contributor rdf:resource="..."/>
 process_provided_cho_child(#xmlElement{name = 'dc:contributor', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{contributors = Imo#imo_record.contributors ++ [
-        #imo_agent{name = extract_text_or_resource(TC, Attrs)}
-    ]};
+    case parse_text_uri_agent(Attrs, TC) of
+        skip -> Imo;
+        Agent -> Imo#imo_record{contributors = [Agent | Imo#imo_record.contributors]}
+    end;
 
 %% <dc:publisher>Publisher</dc:publisher> or <dc:publisher rdf:resource="..."/>
 process_provided_cho_child(#xmlElement{name = 'dc:publisher', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{publishers = Imo#imo_record.publishers ++ [extract_text_or_resource(TC, Attrs)]};
+    case parse_text_uri_agent(Attrs, TC) of
+        skip -> Imo;
+        Agent -> Imo#imo_record{publishers = [Agent | Imo#imo_record.publishers]}
+    end;
 
 %% <dc:subject>keyword</dc:subject> or <dc:subject rdf:resource="http://vocab.../"/>
 process_provided_cho_child(#xmlElement{name = 'dc:subject', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{subjects = Imo#imo_record.subjects ++ [extract_text_or_resource(TC, Attrs)]};
+    Text = extract_text(TC),
+    RdfRes = get_rdf_resource(Attrs),
+    Lang = get_attr_value('xml:lang', Attrs),
+    Subject = case {Text, RdfRes} of
+        {<<>>, undefined} -> undefined;
+        {<<>>, Uri}       -> #imo_subject{value = Uri, value_uri = Uri, lang = Lang};
+        {V, undefined}    -> #imo_subject{value = V, lang = Lang};
+        {V, Uri}          -> #imo_subject{value = V, value_uri = Uri, lang = Lang}
+    end,
+    case Subject of
+        undefined -> Imo;
+        _         -> Imo#imo_record{subjects = [Subject | Imo#imo_record.subjects]}
+    end;
 
 %% <dc:date>2024-01-01</dc:date>
 process_provided_cho_child(#xmlElement{name = 'dc:date', content = TC}, Imo) ->
-    Imo#imo_record{dates = Imo#imo_record.dates ++ [
-        #imo_date{value = extract_text(TC)}
-    ]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V ->
+            Imo#imo_record{dates = [
+                #imo_date{value = V}
+                | Imo#imo_record.dates
+            ]}
+    end;
 
 %% <dcterms:created>2023-06-15</dcterms:created>
 process_provided_cho_child(#xmlElement{name = 'dcterms:created', content = TC}, Imo) ->
-    Imo#imo_record{dates = Imo#imo_record.dates ++ [
-        #imo_date{value = extract_text(TC), date_type = <<"Created">>}
-    ]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V ->
+            Imo#imo_record{dates = [
+                #imo_date{value = V, date_type = <<"Created">>}
+                | Imo#imo_record.dates
+            ]}
+    end;
 
 %% <dcterms:issued>2024-01-01</dcterms:issued>
 process_provided_cho_child(#xmlElement{name = 'dcterms:issued', content = TC}, Imo) ->
-    Imo#imo_record{dates = Imo#imo_record.dates ++ [
-        #imo_date{value = extract_text(TC), date_type = <<"Issued">>}
-    ]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V ->
+            Imo#imo_record{dates = [
+                #imo_date{value = V, date_type = <<"Issued">>}
+                | Imo#imo_record.dates
+            ]}
+    end;
 
-%% <dc:rights>text</dc:rights> or <dc:rights rdf:resource="http://..."/>
+%% <dc:rights xml:lang="en">text</dc:rights> or <dc:rights rdf:resource="http://..."/>
 process_provided_cho_child(#xmlElement{name = 'dc:rights', attributes = Attrs, content = TC}, Imo) ->
-    Rights = case get_rdf_resource(Attrs) of
-        undefined -> #imo_rights{text = extract_text(TC)};
-        Uri -> #imo_rights{uri = Uri}
-    end,
-    Imo#imo_record{rights = Imo#imo_record.rights ++ [Rights]};
+    Lang = get_attr_value('xml:lang', Attrs),
+    case get_rdf_resource(Attrs) of
+        undefined ->
+            case extract_text(TC) of
+                <<>> -> Imo;
+                V -> Imo#imo_record{rights = [
+                    #imo_rights{text = V, lang = Lang} | Imo#imo_record.rights
+                ]}
+            end;
+        Uri ->
+            Imo#imo_record{rights = [
+                #imo_rights{uri = Uri, lang = Lang} | Imo#imo_record.rights
+            ]}
+    end;
 
 %% <dc:source>Source</dc:source> or <dc:source rdf:resource="..."/>
 process_provided_cho_child(#xmlElement{name = 'dc:source', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{sources = Imo#imo_record.sources ++ [extract_text_or_resource(TC, Attrs)]};
+    case parse_text_uri_term(Attrs, TC) of
+        skip -> Imo;
+        Term -> Imo#imo_record{sources = [Term | Imo#imo_record.sources]}
+    end;
 
 %% <dc:relation>Related</dc:relation> or <dc:relation rdf:resource="..."/>
 process_provided_cho_child(#xmlElement{name = 'dc:relation', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{relations = Imo#imo_record.relations ++ [extract_text_or_resource(TC, Attrs)]};
+    case parse_text_uri_term(Attrs, TC) of
+        skip -> Imo;
+        #imo_term{value = Val} ->
+            Imo#imo_record{relations = [
+                #imo_related_resource{value = Val}
+                | Imo#imo_record.relations
+            ]}
+    end;
 
 %% <dc:coverage>coverage</dc:coverage> or <dc:coverage rdf:resource="..."/>
 process_provided_cho_child(#xmlElement{name = 'dc:coverage', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{coverage = Imo#imo_record.coverage ++ [extract_text_or_resource(TC, Attrs)]};
+    case parse_text_uri_term(Attrs, TC) of
+        skip -> Imo;
+        Term -> Imo#imo_record{coverage = [Term | Imo#imo_record.coverage]}
+    end;
 
 %% <dc:format>application/pdf</dc:format> or <dc:format rdf:resource="..."/>
 process_provided_cho_child(#xmlElement{name = 'dc:format', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{formats = Imo#imo_record.formats ++ [extract_text_or_resource(TC, Attrs)]};
+    case parse_text_uri_term(Attrs, TC) of
+        skip -> Imo;
+        Term -> Imo#imo_record{formats = [Term | Imo#imo_record.formats]}
+    end;
 
-%% <dcterms:alternative xml:lang="en">Alternative Title</dcterms:alternative>
+%% <dcterms:alternative> -> title with title_type = "AlternativeTitle"
 process_provided_cho_child(#xmlElement{name = 'dcterms:alternative', attributes = Attrs, content = TC}, Imo) ->
-    Lang = get_attr_value('xml:lang', Attrs),
-    Imo#imo_record{alternative_titles = Imo#imo_record.alternative_titles ++ [
-        #imo_title{value = extract_text(TC), lang = Lang}
-    ]};
+    case extract_text(TC) of
+        <<>> -> Imo;
+        Text ->
+            Lang = get_attr_value('xml:lang', Attrs),
+            Title = #imo_title{value = Text, lang = Lang, title_type = <<"AlternativeTitle">>},
+            Imo#imo_record{titles = [Title | Imo#imo_record.titles]}
+    end;
 
 %% <dcterms:spatial>Warsaw</dcterms:spatial> or <dcterms:spatial rdf:resource="..."/>
 process_provided_cho_child(#xmlElement{name = 'dcterms:spatial', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{spatial = Imo#imo_record.spatial ++ [extract_text_or_resource(TC, Attrs)]};
+    case parse_text_uri_term(Attrs, TC) of
+        skip -> Imo;
+        Term -> Imo#imo_record{spatial = [Term | Imo#imo_record.spatial]}
+    end;
 
 %% <dcterms:temporal>19th century</dcterms:temporal> or rdf:resource
 process_provided_cho_child(#xmlElement{name = 'dcterms:temporal', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{temporal = Imo#imo_record.temporal ++ [extract_text_or_resource(TC, Attrs)]};
+    case parse_text_uri_term(Attrs, TC) of
+        skip -> Imo;
+        Term -> Imo#imo_record{temporal = [Term | Imo#imo_record.temporal]}
+    end;
+
+%% <dcterms:extent>13 cm 29 cm 40 cm</dcterms:extent>
+%% Physical dimensions / size of the CHO.
+process_provided_cho_child(#xmlElement{name = 'dcterms:extent', content = TC}, Imo) ->
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V -> Imo#imo_record{extent = [V | Imo#imo_record.extent]}
+    end;
+
+%% <dcterms:medium rdf:resource="https://vocab.getty.edu/aat/300011845"/>
+%% Material of the CHO. May be text or rdf:resource URI.
+process_provided_cho_child(#xmlElement{name = 'dcterms:medium', attributes = Attrs, content = TC}, Imo) ->
+    case parse_text_uri_term(Attrs, TC) of
+        skip -> Imo;
+        Term -> Imo#imo_record{medium = [Term | Imo#imo_record.medium]}
+    end;
 
 process_provided_cho_child(_, Imo) ->
     Imo.
 
 
 %%%===================================================================
-%%% Children of edm:WebResource
+%%% Children of edm:WebResource -> #imo_digital_representation{}
 %%%===================================================================
 
 %% @private
--spec process_web_resource_child(term(), #imo_record{}) -> #imo_record{}.
+%% Describes only the digital representation (e.g. a 3D scan) of the original object (the original object cannot be in digital form, e.g. a physical book),
+-spec process_web_resource_child(term(), #imo_digital_representation{}) -> #imo_digital_representation{}.
 
-%% <dc:description>...</dc:description> inside WebResource
-%% Tagged as "WebResource" — describes the digital representation (e.g. a 3D
-%% scan), not the CHO itself. The converter routes these to
-%% distribution.description, keeping dataset description separate.
-process_web_resource_child(#xmlElement{name = 'dc:description', content = TC}, Imo) ->
-    Imo#imo_record{descriptions = Imo#imo_record.descriptions ++ [
-        #imo_description{value = extract_text(TC), description_type = <<"WebResource">>}
-    ]};
-
-%% <dc:type>PMG</dc:type> or <dc:type rdf:resource="..."/> — media format.
-%% In EDM, dc:type inside WebResource describes the digital format, not the
-%% CHO type. This is semantically closer to dc:format, so it maps to formats
-%% rather than resource_type (which holds dc:type from ProvidedCHO).
-process_web_resource_child(#xmlElement{name = 'dc:type', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{formats = Imo#imo_record.formats ++ [extract_text_or_resource(TC, Attrs)]};
-
-%% <edm:rights rdf:resource="http://creativecommons.org/licenses/by-nc-nd/4.0/"/>
-process_web_resource_child(#xmlElement{name = 'edm:rights', attributes = Attrs}, Imo) ->
-    case get_rdf_resource(Attrs) of
-        undefined -> Imo;
-        Uri ->
-            Imo#imo_record{rights = Imo#imo_record.rights ++ [
-                #imo_rights{uri = Uri}
+%% <dc:description xml:lang="en">...</dc:description> inside WebResource
+process_web_resource_child(#xmlElement{name = 'dc:description', attributes = Attrs, content = TC}, Rep) ->
+    case extract_text(TC) of
+        <<>> -> Rep;
+        V ->
+            Lang = get_attr_value('xml:lang', Attrs),
+            Rep#imo_digital_representation{descriptions = [
+                #imo_description{value = V, lang = Lang}
+                | Rep#imo_digital_representation.descriptions
             ]}
     end;
 
-process_web_resource_child(_, Imo) ->
-    Imo.
+%% <dc:type>PMG</dc:type> or <dc:type rdf:resource="..."/> - ignored.
+%% In EDM, dc:type inside WebResource describes the type of digital object
+%% (not a file format); encodingFormat should come from dc:format only.
+process_web_resource_child(#xmlElement{name = 'dc:type'}, Rep) ->
+    Rep;
+
+%% <dc:format>application/3d-obj</dc:format> or rdf:resource
+%% Some WebResources carry dc:format alongside dc:type.
+process_web_resource_child(#xmlElement{name = 'dc:format', attributes = Attrs, content = TC}, Rep) ->
+    case parse_text_uri_term(Attrs, TC) of
+        skip -> Rep;
+        Term -> Rep#imo_digital_representation{formats = [Term | Rep#imo_digital_representation.formats]}
+    end;
+
+%% <edm:rights rdf:resource="http://creativecommons.org/licenses/by-nc-nd/4.0/"/>
+process_web_resource_child(#xmlElement{name = 'edm:rights', attributes = Attrs}, Rep) ->
+    case get_rdf_resource(Attrs) of
+        undefined -> Rep;
+        Uri ->
+            Rep#imo_digital_representation{rights = [
+                #imo_rights{uri = Uri}
+                | Rep#imo_digital_representation.rights
+            ]}
+    end;
+
+%% <dc:rights>text</dc:rights> or <dc:rights rdf:resource="..."/>
+process_web_resource_child(#xmlElement{name = 'dc:rights', attributes = Attrs, content = TC}, Rep) ->
+    Lang = get_attr_value('xml:lang', Attrs),
+    case get_rdf_resource(Attrs) of
+        undefined ->
+            case extract_text(TC) of
+                <<>> -> Rep;
+                V ->
+                    Rep#imo_digital_representation{rights = [
+                        #imo_rights{text = V, lang = Lang}
+                        | Rep#imo_digital_representation.rights
+                    ]}
+            end;
+        Uri ->
+            Rep#imo_digital_representation{rights = [
+                #imo_rights{uri = Uri, lang = Lang}
+                | Rep#imo_digital_representation.rights
+            ]}
+    end;
+
+%% <dc:creator>Andrzej0</dc:creator> - creator of the digital representation
+process_web_resource_child(#xmlElement{name = 'dc:creator', attributes = Attrs, content = TC}, Rep) ->
+    case parse_text_uri_agent(Attrs, TC) of
+        skip -> Rep;
+        Agent -> Rep#imo_digital_representation{creators = [Agent | Rep#imo_digital_representation.creators]}
+    end;
+
+%% <dc:identifier>60</dc:identifier> - internal ID of the digital object
+process_web_resource_child(#xmlElement{name = 'dc:identifier', content = TC}, Rep) ->
+    case extract_text(TC) of
+        <<>> -> Rep;
+        V ->
+            Rep#imo_digital_representation{identifiers = [
+                #imo_identifier{value = V} | Rep#imo_digital_representation.identifiers
+            ]}
+    end;
+
+%% <dcterms:created>2020</dcterms:created> - digitisation date
+process_web_resource_child(#xmlElement{name = 'dcterms:created', content = TC}, Rep) ->
+    case extract_text(TC) of
+        <<>> -> Rep;
+        V -> Rep#imo_digital_representation{created = V}
+    end;
+
+%% <dcterms:extent>18.9 KB</dcterms:extent> - file size
+process_web_resource_child(#xmlElement{name = 'dcterms:extent', content = TC}, Rep) ->
+    case extract_text(TC) of
+        <<>> -> Rep;
+        V -> Rep#imo_digital_representation{extent = V}
+    end;
+
+%% <dcterms:isFormatOf rdf:resource="https://..."/> - link to raw data source
+process_web_resource_child(#xmlElement{name = 'dcterms:isFormatOf', attributes = Attrs}, Rep) ->
+    case get_rdf_resource(Attrs) of
+        undefined -> Rep;
+        Uri ->
+            Rep#imo_digital_representation{is_format_of = [Uri | Rep#imo_digital_representation.is_format_of]}
+    end;
+
+%% <dcterms:isReferencedBy rdf:resource="https://..."/> - paradata / documentation URL
+process_web_resource_child(#xmlElement{name = 'dcterms:isReferencedBy', attributes = Attrs}, Rep) ->
+    case get_rdf_resource(Attrs) of
+        undefined -> Rep;
+        Uri ->
+            Rep#imo_digital_representation{is_referenced_by = [Uri | Rep#imo_digital_representation.is_referenced_by]}
+    end;
+
+process_web_resource_child(_, Rep) ->
+    Rep.
+
+
+%%%===================================================================
+%%% Aggregation relation map
+%%%===================================================================
+
+%% @private - first pass over rdf:RDF children: finds ore:Aggregation
+%% and maps WebResource URIs to their semantic role.
+%%   edm:isShownAt  -> web_page      (contextual landing page)
+%%   edm:isShownBy  -> media_object  (direct content file)
+%%   edm:object     -> (not mapped -- defaults to media_object)
+-spec build_relation_map([term()]) -> map().
+build_relation_map(Children) ->
+    lists:foldl(fun
+        (#xmlElement{name = 'ore:Aggregation', content = AggChildren}, Acc) ->
+            lists:foldl(fun
+                (#xmlElement{name = 'edm:isShownAt', attributes = Attrs}, A) ->
+                    case get_rdf_resource(Attrs) of
+                        undefined -> A;
+                        Uri -> A#{Uri => web_page}
+                    end;
+                (#xmlElement{name = 'edm:isShownBy', attributes = Attrs}, A) ->
+                    case get_rdf_resource(Attrs) of
+                        undefined -> A;
+                        Uri -> A#{Uri => media_object}
+                    end;
+                (_, A) -> A
+            end, Acc, AggChildren);
+        (_, Acc) -> Acc
+    end, #{}, Children).
 
 
 %%%===================================================================
@@ -267,37 +493,24 @@ process_web_resource_child(_, Imo) ->
 -spec process_aggregation_child(term(), #imo_record{}) -> #imo_record{}.
 
 %% <edm:dataProvider>Europeana Foundation</edm:dataProvider>
-%% Note: edm:dataProvider is semantically the data-contributing institution
-%% in the EDM aggregation chain, not the CHO's publisher. Mapped to
-%% publishers as a pragmatic fallback — EDM records rarely have
-%% dc:publisher on ProvidedCHO, and Google Dataset Search requires
-%% a publisher for proper citation. If dc:publisher is present on
-%% ProvidedCHO, it will appear first in the list.
 process_aggregation_child(#xmlElement{name = 'edm:dataProvider', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{publishers = Imo#imo_record.publishers ++ [extract_text_or_resource(TC, Attrs)]};
-
-%% <edm:provider>Europeana Foundation</edm:provider>
-%% Same rationale as edm:dataProvider above.
-process_aggregation_child(#xmlElement{name = 'edm:provider', attributes = Attrs, content = TC}, Imo) ->
-    Imo#imo_record{publishers = Imo#imo_record.publishers ++ [extract_text_or_resource(TC, Attrs)]};
-
-%% <edm:isShownBy rdf:resource="https://eureka3d.vm.fedcloud.eu/3d/FILE_ID"/>
-process_aggregation_child(#xmlElement{name = 'edm:isShownBy', attributes = Attrs}, Imo) ->
-    case get_rdf_resource(Attrs) of
-        undefined -> Imo;
-        Url ->
-            Imo#imo_record{content_urls = Imo#imo_record.content_urls ++ [
-                #imo_content_url{url = Url, relation = is_shown_by}
+    case parse_text_uri_agent(Attrs, TC) of
+        skip -> Imo;
+        Agent ->
+            Imo#imo_record{publishers = [
+                Agent#imo_agent{name_type = <<"Organizational">>}
+                | Imo#imo_record.publishers
             ]}
     end;
 
-%% <edm:isShownAt rdf:resource="https://example.com/show/oai:zxpp0/dfgs22bma9w"/>
-process_aggregation_child(#xmlElement{name = 'edm:isShownAt', attributes = Attrs}, Imo) ->
-    case get_rdf_resource(Attrs) of
-        undefined -> Imo;
-        Url ->
-            Imo#imo_record{content_urls = Imo#imo_record.content_urls ++ [
-                #imo_content_url{url = Url, relation = is_shown_at}
+%% <edm:provider>Europeana Foundation</edm:provider>
+process_aggregation_child(#xmlElement{name = 'edm:provider', attributes = Attrs, content = TC}, Imo) ->
+    case parse_text_uri_agent(Attrs, TC) of
+        skip -> Imo;
+        Agent ->
+            Imo#imo_record{publishers = [
+                Agent#imo_agent{name_type = <<"Organizational">>}
+                | Imo#imo_record.publishers
             ]}
     end;
 
@@ -306,8 +519,9 @@ process_aggregation_child(#xmlElement{name = 'edm:rights', attributes = Attrs}, 
     case get_rdf_resource(Attrs) of
         undefined -> Imo;
         Uri ->
-            Imo#imo_record{rights = Imo#imo_record.rights ++ [
+            Imo#imo_record{rights = [
                 #imo_rights{uri = Uri}
+                | Imo#imo_record.rights
             ]}
     end;
 
@@ -315,45 +529,4 @@ process_aggregation_child(_, Imo) ->
     Imo.
 
 
-%%%===================================================================
-%%% Helpers
-%%%===================================================================
 
-%% @private
--spec get_rdf_resource([#xmlAttribute{}]) -> undefined | binary().
-get_rdf_resource(Attrs) ->
-    get_attr_value('rdf:resource', Attrs).
-
-
-%% @private
--spec get_attr_value(atom(), [#xmlAttribute{}]) -> undefined | binary().
-get_attr_value(Name, Attrs) ->
-    case lists:keyfind(Name, #xmlAttribute.name, Attrs) of
-        #xmlAttribute{value = Value} -> list_to_binary(Value);
-        false -> undefined
-    end.
-
-
-%% @private
--spec extract_text([term()]) -> binary().
-extract_text(Content) ->
-    list_to_binary(lists:flatten([
-        V || #xmlText{value = V} <- Content
-    ])).
-
-
-%% @private — extracts text content; falls back to rdf:resource if text is empty.
-%% In RDF/XML, any DC property can carry its value either as literal text
-%% content (<dc:subject>art</dc:subject>) or as a URI reference
-%% (<dc:subject rdf:resource="http://vocab.getty.edu/aat/300028051"/>).
-%% This helper unifies both forms into a single binary value.
--spec extract_text_or_resource([term()], [#xmlAttribute{}]) -> binary().
-extract_text_or_resource(Content, Attrs) ->
-    case extract_text(Content) of
-        <<>> ->
-            case get_rdf_resource(Attrs) of
-                undefined -> <<>>;
-                Uri -> Uri
-            end;
-        Text -> Text
-    end.

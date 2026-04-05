@@ -229,7 +229,7 @@ migrate_legacy_handle_21_02_5(HServiceId, HandleId, #od_handle{
 %%--------------------------------------------------------------------
 -spec get_record_version() -> datastore_model:record_version().
 get_record_version() ->
-    11.
+    10.
 
 %%--------------------------------------------------------------------
 %% @doc
@@ -407,7 +407,7 @@ get_record_struct(9) ->
         {bottom_up_dirty, boolean}
     ]};
 get_record_struct(10) ->
-    %% Intermediate version with imo field (now removed in v11).
+    % new fields: manifest_jsonld, manifest_jsonld_version, imo
     {record, [
         {public_handle, string},
         {resource_type, string},
@@ -426,29 +426,9 @@ get_record_struct(10) ->
         {creation_time, integer},
         {creator, {custom, string, {aai, serialize_subject, deserialize_subject}}},
 
-        {imo, {custom, string, {imo_record_codec, encode, decode}}},
-
-        {bottom_up_dirty, boolean}
-    ]};
-get_record_struct(11) ->
-    %% imo field removed — metadata is now parsed on-the-fly on every read.
-    {record, [
-        {public_handle, string},
-        {resource_type, string},
-        {metadata_schema, string},
-        {metadata, string},
-        {timestamp, integer},
-        {resource_id, string},
-
-        {handle_service, string},
-        {users, #{string => [atom]}},
-        {groups, #{string => [atom]}},
-
-        {eff_users, #{string => {[atom], [{atom, string}]}}},
-        {eff_groups, #{string => {[atom], [{atom, string}]}}},
-
-        {creation_time, integer},
-        {creator, {custom, string, {aai, serialize_subject, deserialize_subject}}},
+        {manifest_jsonld, string},
+        {manifest_jsonld_version, integer},
+        {imo, string},
 
         {bottom_up_dirty, boolean}
     ]}.
@@ -752,97 +732,7 @@ upgrade_record(8, Handle) ->
 
         BottomUpDirty
     } = Handle,
-    {9, {
-        od_handle,
-        PublicHandle,
-        ResourceType,
-        MetadataSchema,
-        Metadata,
-        Timestamp,
-
-        ResourceId,
-        HandleService,
-        Users,
-        Groups,
-
-        EffUsers,
-        EffGroups,
-
-        CreationTime,
-        Creator,
-
-        BottomUpDirty
-    }};
-upgrade_record(9, Handle) ->
-    {
-        od_handle,
-        PublicHandle,
-        ResourceType,
-        MetadataSchema,
-        Metadata,
-        Timestamp,
-
-        ResourceId,
-        HandleService,
-        Users,
-        Groups,
-
-        EffUsers,
-        EffGroups,
-
-        CreationTime,
-        Creator,
-
-        BottomUpDirty
-    } = Handle,
-    {10, {
-        od_handle,
-        PublicHandle,
-        ResourceType,
-        MetadataSchema,
-        Metadata,
-        Timestamp,
-
-        ResourceId,
-        HandleService,
-        Users,
-        Groups,
-
-        EffUsers,
-        EffGroups,
-
-        CreationTime,
-        Creator,
-
-        undefined,  %% imo field (removed in v11)
-
-        BottomUpDirty
-    }};
-upgrade_record(10, Handle) ->
-    {
-        od_handle,
-        PublicHandle,
-        ResourceType,
-        MetadataSchema,
-        Metadata,
-        Timestamp,
-
-        ResourceId,
-        HandleService,
-        Users,
-        Groups,
-
-        EffUsers,
-        EffGroups,
-
-        CreationTime,
-        Creator,
-
-        _Imo,  %% dropped field
-
-        BottomUpDirty
-    } = Handle,
-    {11, #od_handle{
+    {9, #od_handle{
         public_handle = PublicHandle,
         resource_type = ResourceType,
         metadata_schema = MetadataSchema,
@@ -859,6 +749,51 @@ upgrade_record(10, Handle) ->
 
         creation_time = CreationTime,
         creator = Creator,
+
+        bottom_up_dirty = BottomUpDirty
+    }};
+upgrade_record(9, Handle) ->
+    #od_handle{
+        public_handle = PublicHandle,
+        resource_type = ResourceType,
+        metadata_schema = MetadataSchema,
+        metadata = Metadata,
+        timestamp = Timestamp,
+
+        resource_id = ResourceId,
+        handle_service = HandleService,
+        users = Users,
+        groups = Groups,
+
+        eff_users = EffUsers,
+        eff_groups = EffGroups,
+
+        creation_time = CreationTime,
+        creator = Creator,
+
+        bottom_up_dirty = BottomUpDirty
+    } = Handle,
+    {10, #od_handle{
+        public_handle = PublicHandle,
+        resource_type = ResourceType,
+        metadata_schema = MetadataSchema,
+        metadata = Metadata,
+        timestamp = Timestamp,
+
+        resource_id = ResourceId,
+        handle_service = HandleService,
+        users = Users,
+        groups = Groups,
+
+        eff_users = EffUsers,
+        eff_groups = EffGroups,
+
+        creation_time = CreationTime,
+        creator = Creator,
+
+        manifest_jsonld = undefined,
+        manifest_jsonld_version = 0,
+        imo = <<>>,
 
         bottom_up_dirty = BottomUpDirty
     }}.

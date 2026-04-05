@@ -43,7 +43,7 @@ handle(<<"HEAD">>, Req) -> handle(<<"GET">>, Req);
 handle(<<"GET">>, Req) ->
     ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
     try
-        {GuiUrl, JsonLd, LinksetUrl} = build_response_info(ShareId, Req),
+        {GuiUrl, JsonLd, LinksetUrl} = build_response_info(ShareId),
         HtmlBody = share_landing_page:build(GuiUrl, JsonLd, LinksetUrl),
         LinkHeader = <<"<", LinksetUrl/binary, ">; rel=\"linkset\"; type=\"application/linkset+json\"">>,
         Headers  = #{
@@ -65,17 +65,17 @@ handle(<<"GET">>, Req) ->
 %% Falls back to empty headers and bare GUI URL when share is not found.
 %% @end
 %%--------------------------------------------------------------------
--spec build_response_info(od_share:id(), cowboy_req:req()) ->
+-spec build_response_info(od_share:id()) ->
     {GuiUrl     :: binary(),
      JsonLd     :: binary() | undefined,
      LinksetUrl :: binary()}.
-build_response_info(ShareId, Req) ->
-    LinksetUrl = handle_signposting:build_linkset_redirect_url(ShareId, Req),
+build_response_info(ShareId) ->
+    LinksetUrl = handle_signposting:build_linkset_redirect_url(ShareId),
     GuiUrl     = build_gui_url(ShareId),
     case share_logic:get_public_data(?ROOT, ShareId) of
         {ok, ShareData} ->
             JsonLd = try
-                handle_web_discovery:build_jsonld(ShareId, ShareData, Req)
+                handle_web_discovery:build_jsonld(ShareId, ShareData)
             catch Class2:Reason2:Stacktrace2 ->
                 ?debug_exception("Failed to build web discovery JSON-LD for share",
                                  Class2, Reason2, Stacktrace2),
