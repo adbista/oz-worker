@@ -99,15 +99,13 @@ process_rdf_child(_, Imo, _RelMap) ->
 -spec process_provided_cho_child(term(), #imo_record{}) -> #imo_record{}.
 
 %% <dc:title xml:lang="en">Title</dc:title>
-%% Only the first dc:title is kept as the dataset name.
-process_provided_cho_child(#xmlElement{name = 'dc:title'}, #imo_record{titles = [_ | _]} = Imo) ->
-    Imo;
 process_provided_cho_child(#xmlElement{name = 'dc:title', attributes = Attrs, content = TC}, Imo) ->
     case extract_text(TC) of
         <<>> -> Imo;
         V ->
             Lang = get_attr_value('xml:lang', Attrs),
-            Imo#imo_record{titles = [#imo_title{value = V, lang = Lang}]}
+            Title = #imo_title{value = V, lang = Lang},
+            Imo#imo_record{titles = Imo#imo_record.titles ++ [Title]}
     end;
 
 %% <dc:type>book</dc:type> or <dc:type rdf:resource="http://vocab.../"/>
@@ -165,15 +163,13 @@ process_provided_cho_child(#xmlElement{name = 'dc:identifier', content = TC}, Im
     end;
 
 %% <dc:description xml:lang="en">...</dc:description> inside ProvidedCHO
-%% Only the first description is kept.
-process_provided_cho_child(#xmlElement{name = 'dc:description'}, #imo_record{descriptions = [_ | _]} = Imo) ->
-    Imo;
 process_provided_cho_child(#xmlElement{name = 'dc:description', attributes = Attrs, content = TC}, Imo) ->
     case extract_text(TC) of
         <<>> -> Imo;
         V ->
             Lang = get_attr_value('xml:lang', Attrs),
-            Imo#imo_record{descriptions = [#imo_description{value = V, lang = Lang}]}
+            Desc = #imo_description{value = V, lang = Lang},
+            Imo#imo_record{descriptions = Imo#imo_record.descriptions ++ [Desc]}
     end;
 
 %% <dc:creator>Author Name</dc:creator> or <dc:creator rdf:resource="http://viaf.org/..."/>
@@ -302,7 +298,7 @@ process_provided_cho_child(#xmlElement{name = 'dcterms:alternative', attributes 
         Text ->
             Lang = get_attr_value('xml:lang', Attrs),
             Title = #imo_title{value = Text, lang = Lang, title_type = <<"AlternativeTitle">>},
-            Imo#imo_record{titles = [Title | Imo#imo_record.titles]}
+            Imo#imo_record{titles = Imo#imo_record.titles ++ [Title]}
     end;
 
 %% <dcterms:spatial>Warsaw</dcterms:spatial> or <dcterms:spatial rdf:resource="..."/>
@@ -527,6 +523,5 @@ process_aggregation_child(#xmlElement{name = 'edm:rights', attributes = Attrs}, 
 
 process_aggregation_child(_, Imo) ->
     Imo.
-
 
 

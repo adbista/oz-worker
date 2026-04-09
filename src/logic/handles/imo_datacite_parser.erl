@@ -108,7 +108,7 @@ process_resource_child(#xmlElement{name = creators, content = Children}, Imo) ->
 %%   <title xml:lang="en">Main Title</title>
 %%   <title xml:lang="de" titleType="AlternativeTitle">Alt Title</title>
 %% </titles>
-%% Only the first non-AlternativeTitle is kept as the dataset name.
+%% All titles are preserved (including titleType/xml:lang).
 process_resource_child(#xmlElement{name = titles, content = Children}, Imo) ->
     handle_titles(Children, title, Imo);
 
@@ -141,7 +141,7 @@ process_resource_child(#xmlElement{name = resourceType, attributes = Attrs, cont
 %%     This dataset contains...
 %%   </description>
 %% </descriptions>
-%% Only the first description is kept.
+%% All descriptions are preserved (including descriptionType/xml:lang).
 process_resource_child(#xmlElement{name = descriptions, content = Children}, Imo) ->
     handle_descriptions(Children, description, Imo);
 
@@ -272,27 +272,26 @@ handle_alt_identifiers(Children, ChildElem, Imo) ->
         (_, Acc) -> Acc
     end, Imo#imo_record.identifiers, Children)}.
 
-%% @doc Handles titles wrapper - keeps only the first non-AlternativeTitle.
+%% @doc Handles titles wrapper - keeps all title entries in source order.
 %% TitleElem: title | 'datacite:title'
 -spec handle_titles([term()], atom(), #imo_record{}) -> #imo_record{}.
-handle_titles(_Children, _TitleElem, #imo_record{titles = [_ | _]} = Imo) ->
-    Imo;
 handle_titles(Children, TitleElem, Imo) ->
-    FirstTitle = lists:foldl(fun
-        (#xmlElement{name = N, attributes = Attrs, content = TC}, undefined) when N =:= TitleElem ->
-            case get_attr_value(titleType, Attrs) of
-                <<"AlternativeTitle">> -> undefined;
-                _ ->
-                    case extract_text(TC) of
-                        <<>> -> undefined;
-                        V -> #imo_title{value = V, lang = get_attr_value('xml:lang', Attrs)}
-                    end
+    ParsedTitles = lists:filtermap(fun
+        (#xmlElement{name = N, attributes = Attrs, content = TC}) when N =:= TitleElem ->
+            case extract_text(TC) of
+                <<>> -> false;
+                V ->
+                    {true, #imo_title{
+                        value = V,
+                        lang = get_attr_value('xml:lang', Attrs),
+                        title_type = get_attr_value(titleType, Attrs)
+                    }}
             end;
-        (_, Found) -> Found
-    end, undefined, Children),
-    case FirstTitle of
-        undefined -> Imo;
-        T -> Imo#imo_record{titles = [T]}
+        (_) -> false
+    end, Children),
+    case ParsedTitles of
+        [] -> Imo;
+        _ -> Imo#imo_record{titles = Imo#imo_record.titles ++ ParsedTitles}
     end.
 
 %% @doc Handles creators wrapper.
@@ -379,28 +378,26 @@ handle_resource_type(Attrs, TC, Imo) ->
         | Imo#imo_record.resource_types
     ]}.
 
-%% @doc Handles descriptions wrapper - keeps only the first description.
+%% @doc Handles descriptions wrapper - keeps all descriptions in source order.
 %% DescElem: description | 'datacite:description'
 -spec handle_descriptions([term()], atom(), #imo_record{}) -> #imo_record{}.
-handle_descriptions(_Children, _DescElem, #imo_record{descriptions = [_ | _]} = Imo) ->
-    Imo;
 handle_descriptions(Children, DescElem, Imo) ->
-    FirstDesc = lists:foldl(fun
-        (#xmlElement{name = N, attributes = Attrs, content = TC}, undefined) when N =:= DescElem ->
+    ParsedDescs = lists:filtermap(fun
+        (#xmlElement{name = N, attributes = Attrs, content = TC}) when N =:= DescElem ->
             case extract_text(TC) of
-                <<>> -> undefined;
+                <<>> -> false;
                 V ->
-                    #imo_description{
+                    {true, #imo_description{
                         value = V,
                         description_type = get_attr_value(descriptionType, Attrs),
                         lang = get_attr_value('xml:lang', Attrs)
-                    }
+                    }}
             end;
-        (_, Found) -> Found
-    end, undefined, Children),
-    case FirstDesc of
-        undefined -> Imo;
-        D -> Imo#imo_record{descriptions = [D]}
+        (_) -> false
+    end, Children),
+    case ParsedDescs of
+        [] -> Imo;
+        _ -> Imo#imo_record{descriptions = Imo#imo_record.descriptions ++ ParsedDescs}
     end.
 
 %% @doc Handles subjects wrapper.
@@ -684,6 +681,4 @@ extract_named_float(Name, Children) ->
             end;
         false -> undefined
     end.
-
-
 

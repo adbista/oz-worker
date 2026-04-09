@@ -53,15 +53,13 @@ process_dc_element(#xmlElement{name = 'dc:identifier', content = TC}, Imo) ->
             ]}
     end;
 
-%% Only the first dc:title is kept as the dataset name.
-process_dc_element(#xmlElement{name = 'dc:title'}, #imo_record{titles = [_ | _]} = Imo) ->
-    Imo;
 process_dc_element(#xmlElement{name = 'dc:title', attributes = Attrs, content = TC}, Imo) ->
     case extract_text(TC) of
         <<>> -> Imo;
         V ->
             Lang = get_attr_value('xml:lang', Attrs),
-            Imo#imo_record{titles = [#imo_title{value = V, lang = Lang}]}
+            Title = #imo_title{value = V, lang = Lang},
+            Imo#imo_record{titles = Imo#imo_record.titles ++ [Title]}
     end;
 
 process_dc_element(#xmlElement{name = 'dc:creator', content = TC}, Imo) ->
@@ -88,13 +86,12 @@ process_dc_element(#xmlElement{name = 'dc:subject', attributes = Attrs, content 
             Imo#imo_record{subjects = [Subj | Imo#imo_record.subjects]}
     end;
 
-%% Only the first description is kept.
-process_dc_element(#xmlElement{name = 'dc:description'}, #imo_record{descriptions = [_ | _]} = Imo) ->
-    Imo;
 process_dc_element(#xmlElement{name = 'dc:description', content = TC}, Imo) ->
     case extract_text(TC) of
         <<>> -> Imo;
-        V -> Imo#imo_record{descriptions = [#imo_description{value = V}]}
+        V ->
+            Desc = #imo_description{value = V},
+            Imo#imo_record{descriptions = Imo#imo_record.descriptions ++ [Desc]}
     end;
 
 process_dc_element(#xmlElement{name = 'dc:publisher', content = TC}, Imo) ->
@@ -232,6 +229,5 @@ detect_agent_identifier(Url) ->
                     undefined
             end
     end.
-
 
 

@@ -97,28 +97,37 @@ add_id(_Imo, M, _Url, PublicHandle) ->
 add_url(_Imo, M, LandingPageUrl) ->
     M#{<<"url">> => LandingPageUrl}.
 
-%% @private - required; falls back to "Untitled Dataset" when titles = []
-add_name(#imo_record{titles = []}, M) ->
-    M#{<<"name">> => <<"Untitled Dataset">>};
-add_name(#imo_record{titles = [#imo_title{value = T} | _]}, M) ->
-    M#{<<"name">> => T}.
+%% @private - required; primary title is the first non-AlternativeTitle.
+%% Falls back to the first non-empty title, then "Untitled Dataset".
+add_name(#imo_record{titles = Titles}, M) ->
+    {PrimaryTitle, _AltTitles} = select_dataset_titles(Titles),
+    Name = case PrimaryTitle of
+        undefined -> <<"Untitled Dataset">>;
+        T -> T
+    end,
+    M#{<<"name">> => Name}.
 
-%% @private - maps titles with titleType="AlternativeTitle" to Schema.org `alternateName`
+%% @private - maps all non-primary titles to Schema.org `alternateName`.
 add_alternate_name(#imo_record{titles = Titles}, M) ->
-    AltValues = [V || #imo_title{value = V, title_type = TT} <- Titles,
-                      TT =:= <<"AlternativeTitle">>],
+    {_PrimaryTitle, AltValues} = select_dataset_titles(Titles),
     case AltValues of
         [] -> M;
         _  -> M#{<<"alternateName">> => unwrap_single(AltValues)}
     end.
 
-%% @private - required; uses the last non-empty description from the record.
+%% @private - required; primary description is the first non-empty value.
+%% Additional descriptions are emitted as dcterms:description (single or array).
 %% WebResource descriptions are stored per-representation and handled by add_distribution/2.
 add_description(#imo_record{descriptions = Descs}, M) ->
     DatasetDescs = [V || #imo_description{value = V} <- Descs, V =/= <<>>],
     case DatasetDescs of
         [] -> M#{<<"description">> => <<"No description provided.">>};
-        _  -> M#{<<"description">> => lists:last(DatasetDescs)}
+        [Primary | Rest] ->
+            M1 = M#{<<"description">> => Primary},
+            case Rest of
+                [] -> M1;
+                _  -> M1#{<<"dcterms:description">> => unwrap_single(Rest)}
+            end
     end.
 
 %% @private - emits all identifiers as Schema.org PropertyValue objects.
@@ -262,18 +271,24 @@ add_sources(#imo_record{sources = Ss}, M) ->
     end.
 
 %% @private - maps relations to Schema.org / dcterms properties.
-%% IsPartOf and HasPart are promoted to their Schema.org equivalents;
+%% IsPartOf and HasPart are promoted to their Schema.org equivalents,
+%% and citation relations map to schema:citation;
 %% all other relation types stay as dcterms:relation.
-%% URI values are emitted as {@id} objects for proper linking.
+%% DOI/Handle values are normalized to resolvable URLs when possible.
 add_relations(#imo_record{relations = []}, M) -> M;
 add_relations(#imo_record{relations = Rs}, M) ->
-    Grouped = lists:foldl(fun(#imo_related_resource{value = V, relation_type = RT}, Acc) ->
+    Grouped = lists:foldl(fun(#imo_related_resource{
+        value = V, identifier_type = IT, relation_type = RT
+    }, Acc) ->
         Key = case RT of
             <<"IsPartOf">> -> <<"isPartOf">>;
             <<"HasPart">>  -> <<"hasPart">>;
+            <<"Cites">> -> <<"citation">>;
+            <<"References">> -> <<"citation">>;
             _              -> <<"dcterms:relation">>
         end,
-        Entry = as_link_or_text(V),
+        NormV = normalize_relation_identifier(V, IT),
+        Entry = as_link_or_text(NormV),
         maps:update_with(Key, fun(Old) -> [Entry | Old] end, [Entry], Acc)
     end, #{}, Rs),
     maps:fold(fun(Key, Vs, Acc) ->
@@ -610,6 +625,22 @@ normalize_doi_url(Other) ->
     Other.
 
 %% @private
+-spec normalize_handle_url(binary()) -> binary().
+normalize_handle_url(<<"https://hdl.handle.net/", _/binary>> = Url) -> Url;
+normalize_handle_url(<<"http://hdl.handle.net/", Id/binary>>) ->
+    <<"https://hdl.handle.net/", Id/binary>>;
+normalize_handle_url(<<"hdl:", Id/binary>>) ->
+    <<"https://hdl.handle.net/", Id/binary>>;
+normalize_handle_url(Id) ->
+    <<"https://hdl.handle.net/", Id/binary>>.
+
+%% @private
+-spec normalize_relation_identifier(binary(), undefined | binary()) -> binary().
+normalize_relation_identifier(V, <<"DOI">>) -> normalize_doi_url(V);
+normalize_relation_identifier(V, <<"Handle">>) -> normalize_handle_url(V);
+normalize_relation_identifier(V, _Type) -> V.
+
+%% @private
 -spec normalize_orcid_url(binary()) -> binary().
 normalize_orcid_url(<<"https://orcid.org/", _/binary>> = Url) -> Url;
 normalize_orcid_url(<<"http://orcid.org/", Id/binary>>) ->
@@ -637,6 +668,38 @@ maybe_put(K, V, M) -> M#{K => V}.
 unwrap_single([Single]) -> Single;
 unwrap_single(List) -> List.
 
+%% @private Picks a primary title and remaining alternate titles.
+%% Primary title preference:
+%%   1. first non-AlternativeTitle
+%%   2. fallback: first non-empty title
+-spec select_dataset_titles([#imo_title{}]) -> {undefined | binary(), [binary()]}.
+select_dataset_titles(Titles) ->
+    TitlePairs = [{V, TT} || #imo_title{value = V, title_type = TT} <- Titles,
+        V =/= undefined, V =/= <<>>],
+    case take_first_non_alternative_title(TitlePairs) of
+        {undefined, []} ->
+            {undefined, []};
+        {undefined, [{Primary, _} | Rest]} ->
+            {Primary, [V || {V, _} <- Rest]};
+        {{Primary, _}, Rest} ->
+            {Primary, [V || {V, _} <- Rest]}
+    end.
+
+%% @private
+-spec take_first_non_alternative_title([{binary(), undefined | binary()}]) ->
+    {undefined | {binary(), undefined | binary()},
+        [{binary(), undefined | binary()}]}.
+take_first_non_alternative_title([]) ->
+    {undefined, []};
+take_first_non_alternative_title([{_V, TT} = Pair | T]) ->
+    case TT =:= <<"AlternativeTitle">> of
+        false ->
+            {Pair, T};
+        true ->
+            {Found, Rest} = take_first_non_alternative_title(T),
+            {Found, [Pair | Rest]}
+    end.
+
 %% @private - always includes all three vocabulary prefixes:
 %% schema.org (default), dcterms, and prov.
 -spec build_context(#imo_record{}) -> map().
@@ -648,5 +711,3 @@ build_context(_Imo) ->
 %% @private
 -spec source_schema_label(atom()) -> binary().
 source_schema_label(Schema) -> atom_to_binary(Schema).
-
-
