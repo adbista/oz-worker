@@ -141,7 +141,7 @@ gui_config() ->
         {?CONFIGURATION_PATH, [<<"GET">>], page_configuration},
         %% NOTE: linkset endpoint moved to oneprovider, served via shares/data redirect
         %% {?SHARE_LINKSET_COWBOY_ROUTE, [<<"GET">>, <<"HEAD">>], page_share_linkset},
-        {?SHARE_JSONLD_COWBOY_ROUTE,  [<<"GET">>, <<"HEAD">>], page_share_jsonld},
+        {?SHARE_JSONLD_COWBOY_ROUTE,  [<<"GET">>, <<"HEAD">>], page_share_manifest_jsonld},
         {?SHARE_RO_CRATE_COWBOY_ROUTE, [<<"GET">>, <<"HEAD">>], page_share_ro_crate},
         {?SHARE_METADATA_COWBOY_ROUTE, [<<"GET">>, <<"HEAD">>], page_share_metadata},
         {?PUBLIC_SHARE_COWBOY_ROUTE, [<<"GET">>, <<"HEAD">>], page_public_share},

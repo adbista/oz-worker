@@ -28,7 +28,7 @@
 %%%                      from handle_logic_plugin on metadata create/update.
 %%%   get_or_generate/1 - returns the cached manifest if fresh, otherwise
 %%%                       recomputes, persists, and returns; called from
-%%%                       handle_web_discovery on every landing-page GET.
+%%%                       page_public_share / page_share_manifest_jsonld on
 %%%   get_detached_ro_crate_or_generate/1 - returns detached RO-Crate from
 %%%                       cache, recomputing if stale/missing.
 %%% @end

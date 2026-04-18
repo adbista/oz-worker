@@ -74,8 +74,9 @@ build_response_info(ShareId) ->
     GuiUrl     = build_gui_url(ShareId),
     case share_logic:get_public_data(?ROOT, ShareId) of
         {ok, ShareData} ->
+            HandleId = maps:get(<<"handleId">>, ShareData),
             JsonLd = try
-                handle_web_discovery:build_jsonld(ShareId, ShareData)
+                handle_metadata_cache:get_or_generate(HandleId)
             catch Class2:Reason2:Stacktrace2 ->
                 ?debug_exception("Failed to build web discovery JSON-LD for share",
                                  Class2, Reason2, Stacktrace2),

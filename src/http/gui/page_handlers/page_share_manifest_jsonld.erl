@@ -17,7 +17,7 @@
 %%% sub-test via MetadataSources.RDF_SIGNPOSTING_LINKS.
 %%% @end
 %%%-------------------------------------------------------------------
--module(page_share_jsonld).
+-module(page_share_manifest_jsonld).
 -author("Adam Bista").
 
 -behaviour(dynamic_page_behaviour).
@@ -37,7 +37,8 @@ handle(<<"GET">>, Req) ->
     try
         case share_logic:get_public_data(?ROOT, ShareId) of
             {ok, ShareData} ->
-                case handle_web_discovery:build_jsonld(ShareId, ShareData) of
+                HandleId = maps:get(<<"handleId">>, ShareData),
+                case handle_metadata_cache:get_or_generate(HandleId) of
                     undefined ->
                         cowboy_req:reply(?HTTP_404_NOT_FOUND, Req);
                     JsonLd ->

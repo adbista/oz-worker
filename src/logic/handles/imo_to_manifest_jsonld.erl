@@ -20,7 +20,7 @@
 
 %% Bump when the IMO record shape, any parser, enrichment logic, or this
 %% converter changes, to invalidate cached manifests in od_handle.
--define(MANIFEST_JSONLD_VERSION, 2).
+-define(MANIFEST_JSONLD_VERSION, 1).
 
 -export([convert/4, version/0]).
 
