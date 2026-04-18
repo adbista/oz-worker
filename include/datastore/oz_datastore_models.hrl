@@ -394,6 +394,13 @@ end).
     %% imo_to_manifest_jsonld:version() to detect stale cache entries.
     manifest_jsonld_version = 0 :: non_neg_integer(),
 
+    %% Pre-computed detached RO-Crate 1.2 JSON-LD (as a JSON binary).
+    %% Cached to avoid rebuilding RO-Crate on every endpoint request.
+    detached_ro_crate = undefined :: undefined | binary(),
+    %% Version of the RO-Crate converter that produced detached_ro_crate.
+    %% Compared against imo_to_detached_ro_crate:version().
+    detached_ro_crate_version = 0 :: non_neg_integer(),
+
     %% Serialised #imo_record{} (via imo_record_codec) — the intermediate
     %% metadata object produced during manifest generation.
     %% Stored so that downstream consumers can access the structured

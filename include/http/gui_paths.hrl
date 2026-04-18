@@ -37,6 +37,9 @@
 % Endpoint serving Schema.org JSON-LD for a share (FAIR FsF-I1-01M typed link)
 -define(SHARE_JSONLD_COWBOY_ROUTE, "/share/:share_id/manifest-jsonld").
 
+% Endpoint serving detached RO-Crate metadata for a share
+-define(SHARE_RO_CRATE_COWBOY_ROUTE, "/share/:share_id/ro-crate-metadata").
+
 % Endpoint for share metadata XML (DataCite, Dublin Core, etc.)
 -define(SHARE_METADATA_COWBOY_ROUTE, "/share/:share_id/metadata/:metadata_format").
 

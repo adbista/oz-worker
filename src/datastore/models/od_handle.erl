@@ -407,7 +407,8 @@ get_record_struct(9) ->
         {bottom_up_dirty, boolean}
     ]};
 get_record_struct(10) ->
-    % new fields: manifest_jsonld, manifest_jsonld_version, imo
+    % new fields: manifest_jsonld, manifest_jsonld_version,
+    % detached_ro_crate, detached_ro_crate_version, imo
     {record, [
         {public_handle, string},
         {resource_type, string},
@@ -428,6 +429,8 @@ get_record_struct(10) ->
 
         {manifest_jsonld, string},
         {manifest_jsonld_version, integer},
+        {detached_ro_crate, string},
+        {detached_ro_crate_version, integer},
         {imo, string},
 
         {bottom_up_dirty, boolean}
@@ -793,6 +796,8 @@ upgrade_record(9, Handle) ->
 
         manifest_jsonld = undefined,
         manifest_jsonld_version = 0,
+        detached_ro_crate = undefined,
+        detached_ro_crate_version = 0,
         imo = <<>>,
 
         bottom_up_dirty = BottomUpDirty

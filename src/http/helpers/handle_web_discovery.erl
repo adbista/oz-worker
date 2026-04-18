@@ -12,7 +12,7 @@
 %%% {@lt;script type="application/ld+json"@gt;} block, making the share
 %%% discoverable by search engines (Google Dataset Search, etc.).
 %%%
-%%% The JSON-LD is pre-computed and cached in od_handle (see handle_manifest_jsonld).
+%%% The JSON-LD is pre-computed and cached in od_handle (see handle_metadata_cache).
 %%% All URLs in the cached manifest use the canonical Onezone domain, so the
 %%% document is served as-is without any request-time patching.
 %%% @end
@@ -52,11 +52,11 @@ build_jsonld(_ShareId, ShareData) ->
 
 %% @private
 %% @doc Reads the pre-computed JSON-LD manifest from the od_handle cache
-%% (recomputing if stale or missing — see handle_manifest_jsonld).
+%% (recomputing if stale or missing — see handle_metadata_cache).
 %% The manifest is returned as-is: it already contains all canonical URLs.
 -spec build_jsonld_from_handle_manifest(od_handle:id()) -> binary().
 build_jsonld_from_handle_manifest(HandleId) ->
-    case handle_manifest_jsonld:get_or_generate(HandleId) of
+    case handle_metadata_cache:get_or_generate(HandleId) of
         undefined -> json_utils:encode(#{}, [pretty]);
         ManifestJsonBin -> ManifestJsonBin
     end.

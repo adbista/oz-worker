@@ -176,6 +176,7 @@ get(#el_req{gri = #gri{aspect = instance, scope = protected}}, Handle) ->
         metadata = Metadata, metadata_schema = MetadataSchema,
         timestamp = Timestamp, creation_time = CreationTime, creator = Creator,
         manifest_jsonld = ManifestJsonLd,
+        detached_ro_crate = DetachedRoCrate,
         imo = Imo
     } = Handle,
     {ok, #{
@@ -189,6 +190,7 @@ get(#el_req{gri = #gri{aspect = instance, scope = protected}}, Handle) ->
         <<"creationTime">> => CreationTime,
         <<"creator">> => Creator,
         <<"manifestJsonLd">> => ManifestJsonLd,
+        <<"detachedRoCrate">> => DetachedRoCrate,
         <<"imo">> => Imo
     }};
 get(#el_req{gri = #gri{aspect = instance, scope = public}}, Handle) ->
@@ -198,6 +200,7 @@ get(#el_req{gri = #gri{aspect = instance, scope = public}}, Handle) ->
         metadata = Metadata, metadata_schema = MetadataSchema,
         timestamp = Timestamp, creation_time = CreationTime,
         manifest_jsonld = ManifestJsonLd,
+        detached_ro_crate = DetachedRoCrate,
         imo = Imo
     } = Handle,
     {ok, #{
@@ -210,6 +213,7 @@ get(#el_req{gri = #gri{aspect = instance, scope = public}}, Handle) ->
         <<"timestamp">> => Timestamp,
         <<"creationTime">> => CreationTime,
         <<"manifestJsonLd">> => ManifestJsonLd,
+        <<"detachedRoCrate">> => DetachedRoCrate,
         <<"imo">> => Imo
     }};
 
@@ -670,7 +674,7 @@ create_handle_unsafe(ShareId, Req = #el_req{gri = GRI, auth = Auth, data = Data}
 
     share_registry:report_handle_created_for(ShareId, InitialShareRecord, HandleId, PublicHandle),
     handle_registry:report_created(MetadataSchema, HandleServiceId, HandleId, CreationTime),
-    handle_manifest_jsonld:generate(HandleId),
+    handle_metadata_cache:generate(HandleId),
     {true, {FetchedHandle, Rev}} = fetch_entity(#gri{aspect = instance, id = HandleId}),
     {ok, resource, {GRI#gri{id = HandleId}, {FetchedHandle, Rev}}}.
 
@@ -706,7 +710,7 @@ update_handle_unsafe(HandleId, ShareId, Data) ->
     % every handle modification must be reflected in the handle registry
     handle_registry:report_updated(MetadataSchema, HandleService, HandleId, PreviousTimestamp, CurrentTimestamp),
     try
-        handle_manifest_jsonld:generate(HandleId)
+        handle_metadata_cache:generate(HandleId)
     catch Class:Reason:Stacktrace ->
         ?warning_exception("Failed to generate manifest JSON-LD for handle ~s", [HandleId],
             Class, Reason, Stacktrace)

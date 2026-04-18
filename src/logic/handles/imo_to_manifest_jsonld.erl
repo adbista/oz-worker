@@ -10,7 +10,7 @@
 %%%
 %%% Produces a Schema.org Dataset map for embedding in HTML as
 %%% {@lt;script type="application/ld+json"}. 
-%%% @context always includes schema.org (default vocab), dcterms and prov prefixes.
+%%% @context always includes schema.org (default vocab), dcterms, prov and dcat prefixes.
 %%% @end
 %%%-------------------------------------------------------------------
 -module(imo_to_manifest_jsonld).
@@ -20,7 +20,7 @@
 
 %% Bump when the IMO record shape, any parser, enrichment logic, or this
 %% converter changes, to invalidate cached manifests in od_handle.
--define(MANIFEST_JSONLD_VERSION, 1).
+-define(MANIFEST_JSONLD_VERSION, 2).
 
 -export([convert/4, version/0]).
 
@@ -78,6 +78,7 @@ convert(#imo_record{} = Imo, LandingPageUrl, PublicHandle, ContentManifestJsonLd
         fun add_web_pages_ref/2,
         fun(I, M) -> add_content_manifest_subject(I, M, ContentManifestJsonLdUrl) end,
         fun(I, M) -> add_catalog_and_page(I, M, LandingPageUrl, ZoneName, ZoneUrl) end,
+        fun(I, M) -> add_dcat_supplemental(I, M, LandingPageUrl, ZoneName, ZoneUrl) end,
         fun add_access_info/2
     ],
     lists:foldl(fun(F, Acc) -> F(Imo, Acc) end, Base, Funs).
@@ -484,6 +485,103 @@ add_catalog_and_page(_Imo, M, PageUrl, ZoneName, ZoneUrl) ->
         }
     }.
 
+%% @private - minimal DCAT overlay:
+%% dcat:title, dcat:description + 5 key properties:
+%% dcat:landingPage, dcat:keyword, dcat:theme, dcat:distribution, dcat:inCatalog.
+add_dcat_supplemental(#imo_record{
+    subjects = Subjects,
+    digital_representations = Reps
+}, M, LandingPageUrl, ZoneName, ZoneUrl) ->
+    M1 = M#{
+        <<"dcat:landingPage">> => #{<<"@id">> => LandingPageUrl},
+        <<"dcat:inCatalog">> => #{
+            <<"@type">> => <<"dcat:Catalog">>,
+            <<"@id">> => ZoneUrl,
+            <<"dcterms:title">> => ZoneName
+        }
+    },
+    M2 = put_dcat_title(M, M1),
+    M3 = put_dcat_description(M, M2),
+    M4 = put_dcat_keywords(Subjects, M3),
+    M5 = put_dcat_themes(Subjects, M4),
+    put_dcat_distributions(Reps, M5, LandingPageUrl).
+
+%% @private
+put_dcat_title(SourceMap, M) ->
+    case maps:find(<<"name">>, SourceMap) of
+        {ok, Name} -> M#{<<"dcat:title">> => Name};
+        error -> M
+    end.
+
+%% @private
+put_dcat_description(SourceMap, M) ->
+    case maps:find(<<"description">>, SourceMap) of
+        {ok, Desc} -> M#{<<"dcat:description">> => Desc};
+        error -> M
+    end.
+
+%% @private - maps subject labels to dcat:keyword.
+put_dcat_keywords(Subjects, M) ->
+    Keywords = lists:filtermap(fun
+        (#imo_subject{value = V}) when V =/= undefined, V =/= <<>> -> {true, V};
+        (_) -> false
+    end, Subjects),
+    case Keywords of
+        [] -> M;
+        _ -> M#{<<"dcat:keyword">> => unwrap_single(Keywords)}
+    end.
+
+%% @private - maps subject controlled vocabulary URIs to dcat:theme.
+put_dcat_themes(Subjects, M) ->
+    Themes = lists:filtermap(fun
+        (#imo_subject{value_uri = Uri}) when Uri =/= undefined ->
+            {true, #{<<"@id">> => Uri}};
+        (_) ->
+            false
+    end, Subjects),
+    case Themes of
+        [] -> M;
+        _ -> M#{<<"dcat:theme">> => unwrap_single(Themes)}
+    end.
+
+%% @private - maps downloadable representations to dcat:distribution.
+%% If no direct download is known, uses landing page as a fallback accessURL.
+put_dcat_distributions(Reps, M, LandingPageUrl) ->
+    Distributions = lists:filtermap(fun dcat_distribution_from_representation/1, Reps),
+    case Distributions of
+        [] ->
+            Fallback = #{
+                <<"@type">> => <<"dcat:Distribution">>,
+                <<"dcat:accessURL">> => #{<<"@id">> => LandingPageUrl}
+            },
+            M#{<<"dcat:distribution">> => Fallback};
+        _ ->
+            M#{<<"dcat:distribution">> => unwrap_single(Distributions)}
+    end.
+
+%% @private
+dcat_distribution_from_representation(#imo_digital_representation{
+    relation = data_download,
+    uri = Uri,
+    id = Id
+}) ->
+    Url = case Uri of
+        undefined -> Id;
+        _ -> Uri
+    end,
+    case Url of
+        undefined ->
+            false;
+        _ ->
+            {true, #{
+                <<"@type">> => <<"dcat:Distribution">>,
+                <<"dcat:downloadURL">> => #{<<"@id">> => Url},
+                <<"dcat:accessURL">> => #{<<"@id">> => Url}
+            }}
+    end;
+dcat_distribution_from_representation(_) ->
+    false.
+
 %% @private - hardcoded; all public shares are openly accessible, can be read by anyone
 add_access_info(_Imo, M) ->
     M#{
@@ -700,13 +798,14 @@ take_first_non_alternative_title([{_V, TT} = Pair | T]) ->
             {Found, [Pair | Rest]}
     end.
 
-%% @private - always includes all three vocabulary prefixes:
-%% schema.org (default), dcterms, and prov.
+%% @private - always includes all four vocabulary prefixes:
+%% schema.org (default), dcterms, prov and dcat.
 -spec build_context(#imo_record{}) -> map().
 build_context(_Imo) ->
     #{<<"@vocab">> => <<"https://schema.org/">>,
       <<"dcterms">> => <<"http://purl.org/dc/terms/">>,
-      <<"prov">> => <<"http://www.w3.org/ns/prov#">>}.
+      <<"prov">> => <<"http://www.w3.org/ns/prov#">>,
+      <<"dcat">> => <<"http://www.w3.org/ns/dcat#">>}.
 
 %% @private
 -spec source_schema_label(atom()) -> binary().
