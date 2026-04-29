@@ -50,6 +50,9 @@ handle(<<"GET">>, Req) ->
             ?HDR_CONTENT_TYPE => <<"text/html; charset=utf-8">>,
             <<"link">> => LinkHeader
         },
+        spawn(fun() ->
+            od_share:increment_visit_count(ShareId)
+        end),
         cowboy_req:reply(?HTTP_200_OK, Headers, HtmlBody, Req)
     catch Class:Reason:Stacktrace ->
         ?debug_exception("Error while serving public share landing page",
