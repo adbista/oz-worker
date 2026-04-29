@@ -23,7 +23,8 @@
 -export([
     build_linkset_link_header/1,
     build_linkset_redirect_url/1,
-    build_content_manifest_jsonld_redirect_url/1
+    build_content_manifest_jsonld_redirect_url/1,
+    build_root_content_redirect_url/1
 ]).
 
 %%%===================================================================
@@ -96,4 +97,35 @@ build_content_manifest_jsonld_redirect_url(ShareId) ->
             end;
         {error, _} ->
             <<BaseUrl/binary, "/share/", ShareId/binary, "/content-manifest-jsonld">>
+    end.
+
+%%--------------------------------------------------------------------
+%% @doc
+%% Builds the OZ-routed URL of the share's root file/folder:
+%%   /api/v3/onezone/shares/data/{RootFileObjectId}
+%% Note: no `/content' suffix — the root of a (detached) RO-Crate is
+%% a Dataset entity, not directly downloadable. Use this as a public,
+%% dereferenceable `@id' for the dataset; per-file/per-folder children
+%% append `/content' separately when they are downloadable resources.
+%% @end
+%%--------------------------------------------------------------------
+-spec build_root_content_redirect_url(od_share:id()) -> binary().
+build_root_content_redirect_url(ShareId) ->
+    BaseUrl = oz_worker:get_url(),
+    case od_share:get(ShareId) of
+        {ok, #document{value = #od_share{
+            space = SpaceId,
+            root_file_uuid = RootFileUuid
+        }}} ->
+            ShareGuid = file_id:pack_share_guid(RootFileUuid, SpaceId, ShareId),
+            case file_id:guid_to_objectid(ShareGuid) of
+                {ok, RootFileObjectId} ->
+                    <<BaseUrl/binary,
+                      "/api/v3/onezone/shares/data/",
+                      RootFileObjectId/binary>>;
+                {error, _} ->
+                    <<BaseUrl/binary, "/share/", ShareId/binary>>
+            end;
+        {error, _} ->
+            <<BaseUrl/binary, "/share/", ShareId/binary>>
     end.

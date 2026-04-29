@@ -190,8 +190,12 @@ compute_cached_metadata(#od_handle{
     Imo = imo_parser:enrich_with_defaults(Imo0, CreationTime),
     LandingPageUrl = od_share:build_public_url(ShareId),
     ContentManifestJsonLdUrl = handle_signposting:build_content_manifest_jsonld_redirect_url(ShareId),
+    %% Detached RO-Crate root @id must point to a downloadable resource —
+    %% the share's root file/folder routed through Onezone (file body or
+    %% directory TAR), not the share landing page.
+    RootContentUrl = handle_signposting:build_root_content_redirect_url(ShareId),
     JsonLdMap = imo_to_manifest_jsonld:convert(Imo, LandingPageUrl, PublicHandle, ContentManifestJsonLdUrl),
-    DetachedRoCrateMap = imo_to_detached_ro_crate:convert(Imo, #{root_id => LandingPageUrl}),
+    DetachedRoCrateMap = imo_to_detached_ro_crate:convert(Imo, #{root_id => RootContentUrl}),
     ManifestJsonLd = json_utils:encode(JsonLdMap, [pretty]),
     DetachedRoCrate = json_utils:encode(DetachedRoCrateMap, [pretty]),
     ImoRecordBin = imo_record_codec:encode(Imo),

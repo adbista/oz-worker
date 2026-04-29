@@ -413,7 +413,8 @@ translate_resource(_, #gri{type = od_handle, aspect = instance, scope = private}
         metadata_schema = MetadataSchema,
         metadata = Metadata,
         timestamp = Timestamp,
-        handle_service = HandleServiceId
+        handle_service = HandleServiceId,
+        detached_ro_crate = DetachedRoCrate
     } = Handle,
     #{
         <<"handleServiceId">> => HandleServiceId,
@@ -424,6 +425,7 @@ translate_resource(_, #gri{type = od_handle, aspect = instance, scope = private}
         <<"metadataSchema">> => MetadataSchema,
         <<"metadata">> => Metadata,
         <<"timestamp">> => time:seconds_to_iso8601(Timestamp),  % @TODO VFS-6309 to be removed in 21.02
+        <<"detachedRoCrate">> => utils:undefined_to_null(DetachedRoCrate),
 
         <<"effectiveUsers">> => entity_graph:get_relations_with_attrs(effective, bottom_up, od_user, Handle),
         <<"effectiveGroups">> => entity_graph:get_relations_with_attrs(effective, bottom_up, od_group, Handle)
@@ -437,13 +439,15 @@ translate_resource(_, #gri{type = od_handle, aspect = instance, scope = public},
         <<"metadata">> := Metadata,
         <<"timestamp">> := Timestamp
     } = HandleData,
+    DetachedRoCrate = maps:get(<<"detachedRoCrate">>, HandleData, undefined),
     #{
         <<"handleServiceId">> => HandleServiceId,
         <<"publicHandle">> => PublicHandle,
         <<"metadataPrefix">> => MetadataSchema,  % deprecated, to be removed in 23.02
         <<"metadataSchema">> => MetadataSchema,
         <<"metadata">> => Metadata,
-        <<"timestamp">> => time:seconds_to_iso8601(Timestamp)  % @TODO VFS-6309 to be removed in 21.02
+        <<"timestamp">> => time:seconds_to_iso8601(Timestamp),  % @TODO VFS-6309 to be removed in 21.02
+        <<"detachedRoCrate">> => utils:undefined_to_null(DetachedRoCrate)
     };
 
 translate_resource(_, #gri{type = od_harvester, aspect = instance, scope = private}, Harvester) ->
