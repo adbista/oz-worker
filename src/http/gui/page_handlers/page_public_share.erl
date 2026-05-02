@@ -44,21 +44,81 @@ handle(<<"GET">>, Req) ->
     ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
     try
         {GuiUrl, JsonLd, LinksetUrl} = build_response_info(ShareId),
-        HtmlBody = share_landing_page:build(GuiUrl, JsonLd, LinksetUrl),
-        LinkHeader = <<"<", LinksetUrl/binary, ">; rel=\"linkset\"; type=\"application/linkset+json\"">>,
-        Headers  = #{
-            ?HDR_CONTENT_TYPE => <<"text/html; charset=utf-8">>,
-            <<"link">> => LinkHeader
-        },
         spawn(fun() ->
             od_share:increment_visit_count(ShareId)
         end),
-        cowboy_req:reply(?HTTP_200_OK, Headers, HtmlBody, Req)
+        case client_prefers_jsonld(Req) of
+            true ->
+                serve_jsonld(ShareId, JsonLd, LinksetUrl, Req);
+            false ->
+                serve_landing_page(GuiUrl, JsonLd, LinksetUrl, Req)
+        end
     catch Class:Reason:Stacktrace ->
         ?debug_exception("Error while serving public share landing page",
                          Class, Reason, Stacktrace),
         cowboy_req:reply(?HTTP_400_BAD_REQUEST, Req)
     end.
+
+
+%%--------------------------------------------------------------------
+%% @private
+%% @doc
+%% Checks whether the client explicitly prefers application/ld+json
+%% in the Accept header which request the canonical share URL with
+%% Accept: application/ld+json and expect a raw JSON-LD body).
+%% @end
+%%--------------------------------------------------------------------
+-spec client_prefers_jsonld(cowboy_req:req()) -> boolean().
+client_prefers_jsonld(Req) ->
+    try
+        Accepted = cowboy_req:parse_header(<<"accept">>, Req, []),
+        lists:any(fun
+            ({{<<"application">>, <<"ld+json">>, _Params}, _Quality, _AcceptExt}) -> true;
+            (_) -> false
+        end, Accepted)
+    catch _:_ ->
+        false
+    end.
+
+
+%%--------------------------------------------------------------------
+%% @private
+%% @doc
+%% Serves the raw JSON-LD document with Content-Type: application/ld+json
+%% and the signposting Link header. Falls back to HTTP 404 when no
+%% JSON-LD is available for the share.
+%% @end
+%%--------------------------------------------------------------------
+-spec serve_jsonld(od_share:id(), binary() | undefined, binary(), cowboy_req:req()) ->
+    cowboy_req:req().
+serve_jsonld(_ShareId, undefined, _LinksetUrl, Req) ->
+    cowboy_req:reply(?HTTP_404_NOT_FOUND, Req);
+serve_jsonld(_ShareId, JsonLd, LinksetUrl, Req) ->
+    LinkHeader = <<"<", LinksetUrl/binary, ">; rel=\"linkset\"; type=\"application/linkset+json\"">>,
+    Headers = #{
+        ?HDR_CONTENT_TYPE => <<"application/ld+json">>,
+        <<"link">> => LinkHeader
+    },
+    cowboy_req:reply(?HTTP_200_OK, Headers, JsonLd, Req).
+
+
+%%--------------------------------------------------------------------
+%% @private
+%% @doc
+%% Serves the HTML landing page that redirects the browser to the GUI
+%% share page (default behaviour for browsers).
+%% @end
+%%--------------------------------------------------------------------
+-spec serve_landing_page(binary(), binary() | undefined, binary(), cowboy_req:req()) ->
+    cowboy_req:req().
+serve_landing_page(GuiUrl, JsonLd, LinksetUrl, Req) ->
+    HtmlBody = share_landing_page:build(GuiUrl, JsonLd, LinksetUrl),
+    LinkHeader = <<"<", LinksetUrl/binary, ">; rel=\"linkset\"; type=\"application/linkset+json\"">>,
+    Headers = #{
+        ?HDR_CONTENT_TYPE => <<"text/html; charset=utf-8">>,
+        <<"link">> => LinkHeader
+    },
+    cowboy_req:reply(?HTTP_200_OK, Headers, HtmlBody, Req).
 
 
 %%--------------------------------------------------------------------

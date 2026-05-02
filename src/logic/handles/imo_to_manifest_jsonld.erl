@@ -245,7 +245,11 @@ add_languages(#imo_record{languages = Ls}, M) ->
 %% @private -- license is not yet supported dynamically, always hardcoded.
 %% TODO: VFS-XXXX resolve license from handle/share metadata when supported.
 add_license(_Imo, M) ->
-    M#{<<"license">> => <<"https://creativecommons.org/publicdomain/zero/1.0/">>}.
+    LicenseUrl = <<"https://creativecommons.org/publicdomain/zero/1.0/">>,
+    M#{
+        <<"license">>          => LicenseUrl,
+        <<"dcterms:license">>  => LicenseUrl
+    }.
 
 %% @private - maps rights to dcterms:rights.
 %% uri values become {"@id": uri}; text values remain strings.
