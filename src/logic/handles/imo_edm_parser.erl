@@ -259,6 +259,30 @@ process_provided_cho_child(#xmlElement{name = 'dc:rights', attributes = Attrs, c
             ]}
     end;
 
+%% <dcterms:license rdf:resource="https://creativecommons.org/licenses/by/4.0/"/>
+%% or <dcterms:license>Creative Commons Attribution 4.0</dcterms:license>
+%% License is a distinct concept from rights (edm:rights / dc:rights) and is
+%% stored in Imo#imo_record.licenses, not Imo#imo_record.rights.
+process_provided_cho_child(#xmlElement{name = 'dcterms:license', attributes = Attrs, content = TC}, Imo) ->
+    Lang = get_attr_value('xml:lang', Attrs),
+    License = case get_rdf_resource(Attrs) of
+        undefined ->
+            case extract_text(TC) of
+                <<>> -> undefined;
+                Text -> #imo_license{name = Text, lang = Lang}
+            end;
+        Uri ->
+            Name = case extract_text(TC) of
+                <<>> -> undefined;
+                Text -> Text
+            end,
+            #imo_license{uri = Uri, name = Name, lang = Lang}
+    end,
+    case License of
+        undefined -> Imo;
+        _ -> Imo#imo_record{licenses = [License | Imo#imo_record.licenses]}
+    end;
+
 %% <dc:source>Source</dc:source> or <dc:source rdf:resource="..."/>
 process_provided_cho_child(#xmlElement{name = 'dc:source', attributes = Attrs, content = TC}, Imo) ->
     case parse_text_uri_term(Attrs, TC) of

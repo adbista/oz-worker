@@ -163,6 +163,21 @@ process_dc_element(#xmlElement{name = 'dc:rights', content = TC}, Imo) ->
             Imo#imo_record{rights = [R | Imo#imo_record.rights]}
     end;
 
+%% Qualified DC: <dcterms:license>...</dcterms:license>
+%% Value may be a license URL (e.g. https://creativecommons.org/licenses/by/4.0/)
+%% or a human-readable license name.
+process_dc_element(#xmlElement{name = 'dcterms:license', attributes = Attrs, content = TC}, Imo) ->
+    case extract_text(TC) of
+        <<>> -> Imo;
+        V ->
+            Lang = get_attr_value('xml:lang', Attrs),
+            License = case is_url(V) of
+                true  -> #imo_license{uri = V, lang = Lang};
+                false -> #imo_license{name = V, lang = Lang}
+            end,
+            Imo#imo_record{licenses = [License | Imo#imo_record.licenses]}
+    end;
+
 %% Ignore unknown elements and whitespace
 process_dc_element(_, Imo) ->
     Imo.

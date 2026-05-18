@@ -465,34 +465,79 @@ handle_sizes(Children, SizeElem, Imo) ->
 
 %% @doc Handles rightsList wrapper with child rights elements.
 %% RightsElem: rights
+%%
+%% A child <rights> element is classified as a license (and appended to
+%% Imo#imo_record.licenses) when ANY of the following holds:
+%%   - it carries a `rightsIdentifier` attribute (DataCite 4.4 license model,
+%%     usually with rightsIdentifierScheme="SPDX"); OR
+%%   - its `rightsURI` matches a well-known license URL pattern
+%%     (creativecommons.org/licenses, creativecommons.org/publicdomain,
+%%     opensource.org/licenses, spdx.org/licenses).
+%% Otherwise it is treated as a generic rights statement.
 -spec handle_rights_list([term()], atom(), #imo_record{}) -> #imo_record{}.
 handle_rights_list(Children, RightsElem, Imo) ->
-    Imo#imo_record{rights = lists:foldl(fun
-        (#xmlElement{name = N, attributes = Attrs, content = TC}, Acc) when N =:= RightsElem ->
-            Uri  = get_attr_value(rightsURI, Attrs),
-            Lang = get_attr_value('xml:lang', Attrs),
-            Text = case extract_text(TC) of <<>> -> undefined; V -> V end,
-            case {Uri, Text} of
-                {undefined, undefined} -> Acc;
-                _ -> [#imo_rights{uri = Uri, text = Text, lang = Lang} | Acc]
-            end;
+    lists:foldl(fun
+        (#xmlElement{name = N, attributes = Attrs, content = TC}, Acc)
+                when N =:= RightsElem ->
+            classify_and_append_rights(Attrs, TC, Acc);
         (_, Acc) -> Acc
-    end, Imo#imo_record.rights, Children)}.
+    end, Imo, Children).
 
 %% @doc Handles a single rights element (OpenAIRE: no rightsList wrapper).
+%% Same license-vs-rights classification as handle_rights_list/3.
 -spec handle_rights_element([#xmlAttribute{}], [term()], #imo_record{}) -> #imo_record{}.
 handle_rights_element(Attrs, TC, Imo) ->
+    classify_and_append_rights(Attrs, TC, Imo).
+
+%% @private
+%% @doc Classifies a single DataCite/OpenAIRE <rights> element as either a
+%% license or a rights statement and prepends it to the appropriate list.
+-spec classify_and_append_rights([#xmlAttribute{}], [term()], #imo_record{}) ->
+    #imo_record{}.
+classify_and_append_rights(Attrs, TC, Imo) ->
     Uri = get_attr_value(rightsURI, Attrs),
     Lang = get_attr_value('xml:lang', Attrs),
     Text = case extract_text(TC) of <<>> -> undefined; V -> V end,
-    case {Uri, Text} of
-        {undefined, undefined} -> Imo;
+    Identifier = get_attr_value(rightsIdentifier, Attrs),
+    Scheme = get_attr_value(rightsIdentifierScheme, Attrs),
+    case {Uri, Text, Identifier} of
+        {undefined, undefined, undefined} ->
+            Imo;
         _ ->
-            Imo#imo_record{rights = [
-                #imo_rights{text = Text, uri = Uri, lang = Lang}
-                | Imo#imo_record.rights
-            ]}
+            case is_license(Uri, Identifier) of
+                true ->
+                    License = #imo_license{
+                        name = Text,
+                        uri = Uri,
+                        identifier = Identifier,
+                        scheme = Scheme,
+                        lang = Lang
+                    },
+                    Imo#imo_record{licenses = [License | Imo#imo_record.licenses]};
+                false ->
+                    Rights = #imo_rights{uri = Uri, text = Text, lang = Lang},
+                    Imo#imo_record{rights = [Rights | Imo#imo_record.rights]}
+            end
     end.
+
+%% @private
+%% @doc Returns true when the (Uri, Identifier) pair clearly identifies
+%% a license rather than a generic rights statement.
+-spec is_license(undefined | binary(), undefined | binary()) -> boolean().
+is_license(_Uri, Identifier) when is_binary(Identifier), Identifier =/= <<>> ->
+    true;
+is_license(Uri, _Identifier) when is_binary(Uri) ->
+    LowerUri = string:lowercase(Uri),
+    lists:any(fun(Pattern) ->
+        binary:match(LowerUri, Pattern) =/= nomatch
+    end, [
+        <<"creativecommons.org/licenses">>,
+        <<"creativecommons.org/publicdomain">>,
+        <<"opensource.org/licenses">>,
+        <<"spdx.org/licenses">>
+    ]);
+is_license(_, _) ->
+    false.
 
 %% @doc Handles fundingReferences wrapper.
 %% FRChildElem: fundingReference | 'oaire:fundingReference'

@@ -128,6 +128,31 @@
     lang = undefined :: undefined | binary()
 }).
 
+%% License (distinct from rights statement).
+%%
+%% A license formally grants permissions to reuse the resource
+%% (e.g. CC-BY-4.0, MIT). Source schemas express it differently:
+%%   - DC (qualified):  <dcterms:license>
+%%   - DataCite 4.x:    <rights rightsIdentifier="cc-by-4.0"
+%%                              rightsIdentifierScheme="SPDX"
+%%                              rightsURI="https://...">Name</rights>
+%%                      (also detected by license-like rightsURI patterns,
+%%                       e.g. creativecommons.org/licenses, spdx.org/licenses)
+%%   - OpenAIRE:        same as DataCite (datacite:rights)
+%%   - EDM:             <dcterms:license> inside <edm:ProvidedCHO>
+-record(imo_license, {
+    %% Human-readable license name, e.g. "Creative Commons Attribution 4.0 International"
+    name = undefined :: undefined | binary(),
+    %% Canonical license URL, e.g. "https://creativecommons.org/licenses/by/4.0/"
+    uri = undefined :: undefined | binary(),
+    %% Short identifier, e.g. SPDX id "CC-BY-4.0"
+    identifier = undefined :: undefined | binary(),
+    %% Identifier scheme, e.g. "SPDX"
+    scheme = undefined :: undefined | binary(),
+    %% Optional language tag for the name
+    lang = undefined :: undefined | binary()
+}).
+
 -record(imo_resource_type, {
     value = undefined :: undefined | binary(),
     general = undefined :: undefined | binary(),
@@ -332,6 +357,14 @@
     %% edm:      <dc:rights> inside <edm:ProvidedCHO>
     %%           (WebResource/Aggregation edm:rights -> digital_representations.rights)
     rights = [] :: [#imo_rights{}],
+
+    %% Licenses granting permissions to reuse the resource (separate from rights).
+    %% dc:       <dcterms:license> (qualified DC)
+    %% datacite: <rightsList> -> <rights rightsIdentifier="..."> or
+    %%           <rights rightsURI="https://creativecommons.org/licenses/..."> etc.
+    %% openaire: same as DataCite
+    %% edm:      <dcterms:license> inside <edm:ProvidedCHO>
+    licenses = [] :: [#imo_license{}],
 
     %% dc: <dc:source>
     sources = [] :: [#imo_term{}],

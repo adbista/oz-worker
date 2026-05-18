@@ -258,16 +258,13 @@ add_root_dataset(State0, Imo, RootId) ->
           maybe_set(<<"contributor">>, ContribRefs,
           D3#{<<"publisher">> => PublisherRefs})),
 
-    %% license is not yet supported dynamically, always hardcoded.
-    %% TODO: VFS-XXXX resolve license from handle/share metadata when supported.
-    LicenseId = <<"https://creativecommons.org/publicdomain/zero/1.0/">>,
-    State4b = put_entity(State4, LicenseId, #{
-        <<"@id">> => LicenseId,
-        <<"@type">> => <<"CreativeWork">>,
-        <<"name">> => <<"CC0 1.0 Universal">>,
-        <<"url">> => LicenseId
-    }),
-    D4b = D4#{<<"license">> => #{<<"@id">> => LicenseId}},
+    %% License: use values from IMO when present, otherwise fall back to a
+    %% hardcoded CC0 placeholder so the manifest always advertises a license.
+    %% Each license is materialised as a CreativeWork entity in the graph,
+    %% referenced from the dataset by {"@id": ...}.
+    {LicenseRefs, State4b} = build_license_refs(State4,
+        safe_list(Imo#imo_record.licenses)),
+    D4b = D4#{<<"license">> => unwrap_single_ref(LicenseRefs)},
 
     %% dcterms:rights from IMO rights
     D5 = add_rights_to_dataset(D4b, safe_list(Imo#imo_record.rights)),
@@ -914,6 +911,67 @@ add_rights_to_dataset(Dataset, Rights) ->
         [Single] -> Dataset#{<<"dcterms:rights">> => Single};
         _ -> Dataset#{<<"dcterms:rights">> => Values}
     end.
+
+
+%%%===================================================================
+%%% Internal - licenses
+%%%===================================================================
+
+%% @private Builds @id refs to CreativeWork entities for all licenses.
+%% Falls back to the hardcoded CC0 placeholder when the IMO carries no
+%% license info, so the manifest always advertises a license.
+-spec build_license_refs(graph_state(), [#imo_license{}]) ->
+    {[json_utils:json_map()], graph_state()}.
+build_license_refs(State, []) ->
+    LicenseId = <<"https://creativecommons.org/publicdomain/zero/1.0/">>,
+    State1 = put_entity(State, LicenseId, #{
+        <<"@id">> => LicenseId,
+        <<"@type">> => <<"CreativeWork">>,
+        <<"name">> => <<"CC0 1.0 Universal">>,
+        <<"url">> => LicenseId
+    }),
+    {[#{<<"@id">> => LicenseId}], State1};
+build_license_refs(State, Licenses) ->
+    lists:foldl(fun(License, {Acc, StAcc}) ->
+        case put_license_entity(StAcc, License) of
+            skip -> {Acc, StAcc};
+            {Id, StAcc1} -> {Acc ++ [#{<<"@id">> => Id}], StAcc1}
+        end
+    end, {[], State}, Licenses).
+
+%% @private Materialises a single #imo_license{} as a CreativeWork entity
+%% in the graph and returns its @id. Synthesises an @id when no URI is
+%% known so that the entity is still dereferenceable inside the crate.
+-spec put_license_entity(graph_state(), #imo_license{}) ->
+    skip | {binary(), graph_state()}.
+put_license_entity(_State, #imo_license{uri = undefined, name = undefined,
+        identifier = undefined}) ->
+    skip;
+put_license_entity(State, #imo_license{uri = Uri, name = Name,
+        identifier = Identifier} = License) ->
+    {Id, State1} = case Uri of
+        undefined -> next_id(State, id);
+        _ -> {Uri, State}
+    end,
+    Base = #{<<"@id">> => Id, <<"@type">> => <<"CreativeWork">>},
+    Base1 = maybe_put_entity_key(<<"name">>, Name, Base),
+    Base2 = maybe_put_entity_key(<<"url">>, Uri, Base1),
+    Base3 = maybe_put_entity_key(<<"identifier">>, Identifier, Base2),
+    Base4 = maybe_put_entity_key(<<"inDefinedTermSet">>,
+        License#imo_license.scheme, Base3),
+    {Id, put_entity(State1, Id, Base4)}.
+
+%% @private
+-spec maybe_put_entity_key(binary(), undefined | binary(),
+    json_utils:json_map()) -> json_utils:json_map().
+maybe_put_entity_key(_K, undefined, M) -> M;
+maybe_put_entity_key(K, V, M) -> M#{K => V}.
+
+%% @private Returns the only ref unwrapped when the list has length 1.
+-spec unwrap_single_ref([json_utils:json_map()]) ->
+    json_utils:json_map() | [json_utils:json_map()].
+unwrap_single_ref([Single]) -> Single;
+unwrap_single_ref(Refs) -> Refs.
 
 %%%===================================================================
 %%% Internal - helpers

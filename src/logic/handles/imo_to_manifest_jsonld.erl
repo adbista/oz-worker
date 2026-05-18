@@ -242,14 +242,43 @@ add_languages(#imo_record{languages = Ls}, M) ->
         _  -> M#{<<"inLanguage">> => unwrap_single(Values)}
     end.
 
-%% @private -- license is not yet supported dynamically, always hardcoded.
-%% TODO: VFS-XXXX resolve license from handle/share metadata when supported.
-add_license(_Imo, M) ->
+%% @private -- emits license info from the IMO record when present,
+%% otherwise falls back to a hardcoded CC0 placeholder (so that the
+%% manifest always advertises a license, which is required by several
+%% FAIR assessment tools and Schema.org Dataset best practices).
+%%
+%% Both `license` (Schema.org) and `dcterms:license` are emitted with
+%% the same value(s) for maximum interoperability.
+add_license(#imo_record{licenses = []}, M) ->
     LicenseUrl = <<"https://creativecommons.org/publicdomain/zero/1.0/">>,
     M#{
         <<"license">>          => LicenseUrl,
         <<"dcterms:license">>  => LicenseUrl
+    };
+add_license(#imo_record{licenses = Licenses}, M) ->
+    Values = lists:map(fun convert_license/1, Licenses),
+    Unwrapped = unwrap_single(Values),
+    M#{
+        <<"license">>          => Unwrapped,
+        <<"dcterms:license">>  => Unwrapped
     }.
+
+%% @private - converts an #imo_license{} into the simplest JSON-LD shape
+%% that carries all available info:
+%%   - URI only           -> bare URL string
+%%   - name only          -> bare name string
+%%   - URI + name/SPDX id -> CreativeWork object with @id, name, identifier
+convert_license(#imo_license{uri = Uri, name = undefined, identifier = undefined})
+        when Uri =/= undefined ->
+    Uri;
+convert_license(#imo_license{uri = undefined, name = Name, identifier = undefined})
+        when Name =/= undefined ->
+    Name;
+convert_license(#imo_license{uri = Uri, name = Name, identifier = Identifier}) ->
+    Base = #{<<"@type">> => <<"CreativeWork">>},
+    Base1 = maybe_put(<<"@id">>, Uri, Base),
+    Base2 = maybe_put(<<"name">>, Name, Base1),
+    maybe_put(<<"identifier">>, Identifier, Base2).
 
 %% @private - maps rights to dcterms:rights.
 %% uri values become {"@id": uri}; text values remain strings.
