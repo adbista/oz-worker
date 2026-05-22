@@ -6,7 +6,7 @@
 %%% @end
 %%%-------------------------------------------------------------------
 %%% @doc
-%%% Dynamic page handler for /share/:share_id/ro-crate-metadata.
+%%% Dynamic page handler for /share/:share_id/ro-crate-metadata.json.
 %%% Serves detached RO-Crate 1.2 JSON-LD cached in od_handle.
 %%% Endpoint is exposed only for shares with supported metadata schemas:
 %%% dc, datacite, openaire, edm.

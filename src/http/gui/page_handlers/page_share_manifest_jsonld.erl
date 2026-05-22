@@ -6,7 +6,7 @@
 %%% @end
 %%%-------------------------------------------------------------------
 %%% @doc
-%%% Handler for the /share/:id/jsonld endpoint.
+%%% Handler for the /share/:share_id/manifest-jsonld endpoint.
 %%%
 %%% Serves the Schema.org JSON-LD document for a share as a standalone
 %%% HTTP resource with Content-Type: application/ld+json.

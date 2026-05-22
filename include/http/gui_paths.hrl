@@ -38,7 +38,7 @@
 -define(SHARE_JSONLD_COWBOY_ROUTE, "/share/:share_id/manifest-jsonld").
 
 % Endpoint serving detached RO-Crate metadata for a share
--define(SHARE_RO_CRATE_COWBOY_ROUTE, "/share/:share_id/ro-crate-metadata").
+-define(SHARE_RO_CRATE_COWBOY_ROUTE, "/share/:share_id/ro-crate-metadata.json").
 
 % Endpoint for share metadata XML (DataCite, Dublin Core, etc.)
 -define(SHARE_METADATA_COWBOY_ROUTE, "/share/:share_id/metadata/:metadata_format").
