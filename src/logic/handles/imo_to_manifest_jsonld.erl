@@ -47,8 +47,7 @@ convert(#imo_record{} = Imo, LandingPageUrl, PublicHandle, ContentManifestJsonLd
     ZoneName = oz_worker:get_name(),
     ZoneUrl  = oz_worker:get_url(),
     Base = #{
-        <<"@context">> => build_context(Imo),
-        <<"@type">> => <<"Dataset">>
+        <<"@context">> => build_context(Imo)
     },
     Funs = [
         fun(I, M) -> add_id(I, M, LandingPageUrl, PublicHandle) end,
@@ -79,7 +78,8 @@ convert(#imo_record{} = Imo, LandingPageUrl, PublicHandle, ContentManifestJsonLd
         fun(I, M) -> add_content_manifest_subject(I, M, ContentManifestJsonLdUrl) end,
         fun(I, M) -> add_catalog_and_page(I, M, LandingPageUrl, ZoneName, ZoneUrl) end,
         fun(I, M) -> add_dcat_supplemental(I, M, LandingPageUrl, ZoneName, ZoneUrl) end,
-        fun add_access_info/2
+        fun add_access_info/2,
+        fun set_dynamic_type/2
     ],
     lists:foldl(fun(F, Acc) -> F(Imo, Acc) end, Base, Funs).
 
@@ -177,13 +177,18 @@ add_publisher(#imo_record{publishers = Ps}, M, _ZoneName, _ZoneUrl) ->
     M#{<<"publisher">> => unwrap_single(Mapped)}.
 
 %% @private - maps dates and publication_year to Schema.org date fields
-add_dates(#imo_record{dates = [], publication_year = undefined}, M) -> M;
+%% Falls back to current date if no publication date is found (like RO-Crate)
+add_dates(#imo_record{dates = [], publication_year = undefined}, M) ->
+    %% No dates found - use current date as fallback
+    {{Y, Mo, D}, _} = calendar:universal_time(),
+    DateBin = iolist_to_binary(io_lib:format("~4..0B-~2..0B-~2..0B", [Y, Mo, D])),
+    M#{<<"datePublished">> => DateBin};
 add_dates(#imo_record{dates = Dates, publication_year = PubYear}, M) ->
     M1 = case PubYear of
         undefined -> M;
         _ -> M#{<<"datePublished">> => PubYear}
     end,
-    lists:foldl(fun
+    Result = lists:foldl(fun
         (#imo_date{value = V, date_type = <<"Issued">>}, Acc) ->
             Acc#{<<"datePublished">> => V};
         (#imo_date{value = V, date_type = <<"Updated">>}, Acc) ->
@@ -197,9 +202,18 @@ add_dates(#imo_record{dates = Dates, publication_year = PubYear}, M) ->
             end;
         (#imo_date{}, Acc) ->
             Acc
-    end, M1, Dates).
+    end, M1, Dates),
+    %% Ensure datePublished is set even after date processing
+    case maps:is_key(<<"datePublished">>, Result) of
+        true -> Result;
+        false ->
+            {{Y, Mo, D}, _} = calendar:universal_time(),
+            DateBin = iolist_to_binary(io_lib:format("~4..0B-~2..0B-~2..0B", [Y, Mo, D])),
+            Result#{<<"datePublished">> => DateBin}
+    end.
 
 %% @private - emits human-readable keywords; prefers value over value_uri.
+%% Also marks if keywords were found for dynamic @type determination.
 add_keywords(#imo_record{subjects = []}, M) -> M;
 add_keywords(#imo_record{subjects = Ss}, M) ->
     Keywords = lists:filtermap(fun
@@ -208,8 +222,25 @@ add_keywords(#imo_record{subjects = Ss}, M) ->
     end, Ss),
     case Keywords of
         [] -> M;
-        _ -> M#{<<"keywords">> => unwrap_single(Keywords)}
+        _ -> 
+            M#{
+                <<"keywords">> => unwrap_single(Keywords),
+                <<"__has_keywords__">> => true
+            }
     end.
+
+%% @private - sets @type dynamically:
+%% - If keywords exist: use DefinedTermSet (more specialized)
+%% - Otherwise: use Dataset (default type)
+set_dynamic_type(#imo_record{subjects = Ss}, M) ->
+    HasKeywords = maps:get(<<"__has_keywords__">>, M, false),
+    Type = case {HasKeywords, Ss} of
+        {true, [_ | _]} -> <<"DefinedTermSet">>;  %% Has actual keywords
+        _ -> <<"Dataset">>                         %% Default or no keywords
+    end,
+    M2 = M#{<<"@type">> => Type},
+    %% Remove internal marker
+    maps:without([<<"__has_keywords__">>], M2).
 
 %% @private - emits Schema.org DefinedTerm objects in "about" for subjects
 %% that have a value_uri (controlled vocabulary entry).

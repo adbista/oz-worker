@@ -11,6 +11,8 @@
 %%% Supported formats: dc, datacite, openaire, edm.
 %%% @end
 %%%-------------------------------------------------------------------
+-feature(maybe_expr, enable).
+
 -module(page_share_metadata).
 -author("Adam Bista").
 
@@ -85,32 +87,28 @@ handle(<<"GET">>, Req) ->
     {ok, XmlContent :: binary(), ContentType :: binary(), MetadataProfile :: binary() | undefined}
     | {error, not_found | format_mismatch}.
 get_share_metadata(ShareId, RequestedFormat) ->
-    case share_logic:get_public_data(?ROOT, ShareId) of
-        {error, _ShareErr} ->
+    maybe
+        {ok, ShareData} ?= share_logic:get_public_data(?ROOT, ShareId),
+        {ok, HandleId} ?= require_defined_map_value(<<"handleId">>, ShareData),
+        {ok, HandleData} ?= handle_logic:get_public_data(?ROOT, HandleId),
+        {ok, MetadataSchema} ?= require_defined_map_value(<<"metadataSchema">>, HandleData),
+        true ?= handle_metadata_schema:format_matches_schema(RequestedFormat, MetadataSchema),
+        RawMetadata = maps:get(<<"metadata">>, HandleData),
+        ContentType = handle_metadata_schema:schema_to_content_type(MetadataSchema),
+        {MetadataProfile, _OaiProfile} = handle_metadata_schema:schema_to_profiles(MetadataSchema),
+        {ok, RawMetadata, ContentType, MetadataProfile}
+    else
+        {error, _} ->
             {error, not_found};
-        {ok, ShareData} ->
-            case maps:get(<<"handleId">>, ShareData, undefined) of
-                undefined ->
-                    {error, not_found};
-                HandleId ->
-                    case handle_logic:get_public_data(?ROOT, HandleId) of
-                        {error, _HandleErr} ->
-                            {error, not_found};
-                        {ok, HandleData} ->
-                            case maps:get(<<"metadataSchema">>, HandleData, undefined) of
-                                undefined ->
-                                    {error, not_found};
-                                MetadataSchema ->
-                                    case handle_metadata_schema:format_matches_schema(RequestedFormat, MetadataSchema) of
-                                        false ->
-                                            {error, format_mismatch};
-                                        true ->
-                                            RawMetadata = maps:get(<<"metadata">>, HandleData),
-                                            ContentType = handle_metadata_schema:schema_to_content_type(MetadataSchema),
-                                            {MetadataProfile, _OaiProfile} = handle_metadata_schema:schema_to_profiles(MetadataSchema),
-                                            {ok, RawMetadata, ContentType, MetadataProfile}
-                                    end
-                            end
-                    end
-            end
+        false ->
+            {error, format_mismatch}
+    end.
+
+
+%% @private
+-spec require_defined_map_value(term(), map()) -> {ok, term()} | {error, not_found}.
+require_defined_map_value(Key, Map) ->
+    case maps:get(Key, Map, undefined) of
+        undefined -> {error, not_found};
+        Value -> {ok, Value}
     end.

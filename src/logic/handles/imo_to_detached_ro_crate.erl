@@ -259,9 +259,7 @@ add_root_dataset(State0, Imo, RootId) ->
           D3#{<<"publisher">> => PublisherRefs})),
 
     %% License: use values from IMO when present, otherwise fall back to a
-    %% hardcoded CC0 placeholder so the manifest always advertises a license.
-    %% Each license is materialised as a CreativeWork entity in the graph,
-    %% referenced from the dataset by {"@id": ...}.
+    %% hardcoded CC0 placeholder 
     {LicenseRefs, State4b} = build_license_refs(State4,
         safe_list(Imo#imo_record.licenses)),
     D4b = D4#{<<"license">> => unwrap_single_ref(LicenseRefs)},
@@ -981,15 +979,10 @@ unwrap_single_ref(Refs) -> Refs.
 -spec choose_date_published(#imo_record{}) -> binary() | undefined.
 choose_date_published(Imo) ->
     Dates = safe_list(Imo#imo_record.dates),
-    %% Try: publication_year first, then Issued date, then any date
+    %% Try: publication_year first, then Issued date only (NOT Created or Updated)
     case Imo#imo_record.publication_year of
         undefined ->
-            case find_date_by_type(Dates, <<"Issued">>) of
-                undefined ->
-                    first_defined_value(Dates,
-                        fun(#imo_date{value = V}) -> V end);
-                Date -> Date
-            end;
+            find_date_by_type(Dates, <<"Issued">>);
         Year -> Year
     end.
 
