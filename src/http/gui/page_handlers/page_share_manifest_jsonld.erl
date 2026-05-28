@@ -6,9 +6,9 @@
 %%% @end
 %%%-------------------------------------------------------------------
 %%% @doc
-%%% Handler for the /share/:share_id/manifest-jsonld endpoint.
+%%% Handler for the /handle/:handle_id/manifest-jsonld endpoint.
 %%%
-%%% Serves the Schema.org JSON-LD document for a share as a standalone
+%%% Serves the Schema.org JSON-LD document for a share handle as a standalone
 %%% HTTP resource with Content-Type: application/ld+json.
 %%%
 %%% The same content is also embedded in the landing page HTML, but
@@ -33,25 +33,29 @@
 -spec handle(gui:method(), cowboy_req:req()) -> cowboy_req:req().
 handle(<<"HEAD">>, Req) -> handle(<<"GET">>, Req);
 handle(<<"GET">>, Req) ->
-    ShareId = cowboy_req:binding(?SHARE_ID_BINDING, Req),
+    HandleId = cowboy_req:binding(?HANDLE_ID_BINDING, Req),
     try
-        case share_logic:get_public_data(?ROOT, ShareId) of
-            {ok, ShareData} ->
-                HandleId = maps:get(<<"handleId">>, ShareData),
-                case handle_metadata_cache:get_or_generate(HandleId) of
+        case handle_logic:get_public_data(?ROOT, HandleId) of
+            {ok, HandleData} ->
+                case share_handle_metadata:get_share_id(HandleData) of
                     undefined ->
                         cowboy_req:reply(?HTTP_404_NOT_FOUND, Req);
-                    JsonLd ->
-                        Headers = maps:merge(
-                            #{?HDR_CONTENT_TYPE => <<"application/ld+json">>},
-                            handle_signposting:build_linkset_link_header(ShareId)
-                        ),
-                        cowboy_req:reply(?HTTP_200_OK, Headers, JsonLd, Req)
+                    ShareId ->
+                        case handle_metadata_cache:get_or_generate(HandleId) of
+                            undefined ->
+                                cowboy_req:reply(?HTTP_404_NOT_FOUND, Req);
+                            JsonLd ->
+                                Headers = maps:merge(
+                                    #{?HDR_CONTENT_TYPE => <<"application/ld+json">>},
+                                    handle_signposting:build_linkset_link_header(ShareId)
+                                ),
+                                cowboy_req:reply(?HTTP_200_OK, Headers, JsonLd, Req)
+                        end
                 end;
             {error, _} ->
                 cowboy_req:reply(?HTTP_404_NOT_FOUND, Req)
         end
     catch Class:Reason:Stacktrace ->
-        ?debug_exception("Error while serving share JSON-LD", Class, Reason, Stacktrace),
+        ?debug_exception("Error while serving handle JSON-LD", Class, Reason, Stacktrace),
         cowboy_req:reply(?HTTP_500_INTERNAL_SERVER_ERROR, Req)
     end.
