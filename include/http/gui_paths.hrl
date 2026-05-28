@@ -31,17 +31,17 @@
 % path to the publicly available endpoint for fetching public share info
 -define(PUBLIC_SHARE_REST_PATH(ShareId), <<"/shares/", ShareId/binary, "/public">>).
 
-% Endpoint serving the linkset document for a share
--define(SHARE_LINKSET_COWBOY_ROUTE, "/share/:share_id/linkset").
+% Endpoints serving handle metadata representations
+-define(HANDLE_ID_BINDING, handle_id).
 
-% Endpoint serving Schema.org JSON-LD for a share (FAIR FsF-I1-01M typed link)
--define(SHARE_JSONLD_COWBOY_ROUTE, "/share/:share_id/manifest-jsonld").
+% Endpoint serving Schema.org JSON-LD for a handle (FAIR FsF-I1-01M typed link)
+-define(HANDLE_JSONLD_COWBOY_ROUTE, "/handle/:handle_id/manifest-jsonld").
 
-% Endpoint serving detached RO-Crate metadata for a share
--define(SHARE_RO_CRATE_COWBOY_ROUTE, "/share/:share_id/ro-crate-metadata.json").
+% Endpoint serving detached RO-Crate metadata for a handle
+-define(HANDLE_RO_CRATE_COWBOY_ROUTE, "/handle/:handle_id/ro-crate-metadata.json").
 
-% Endpoint for share metadata XML (DataCite, Dublin Core, etc.)
--define(SHARE_METADATA_COWBOY_ROUTE, "/share/:share_id/metadata/:metadata_format").
+% Endpoint for handle metadata XML (DataCite, Dublin Core, etc.)
+-define(HANDLE_METADATA_COWBOY_ROUTE, "/handle/:handle_id/metadata/:metadata_format").
 
 % Endpoint serving custom, user defined static files
 -define(CUSTOM_STATIC_GUI_PATH, "/custom/[...]").
