@@ -22,9 +22,8 @@ Developer notes (key files changed in this branch):
 - `src/logic/handles/imo_to_detached_ro_crate.erl`: converter that assembles lightweight detached RO-Crate from `IMO` plus resource-level metadata.
 - `src/logic/handles/handle_metadata_cache.erl`: cache layer that serves precomputed `manifest_jsonld` and `detached_ro_crate` to avoid rebuilding on each request.
 - `src/logic/handle_logic_plugin.erl`: integration points where IMO pipeline is invoked within handle/share logic.
-- `src/graph_sync/provider_gs_translator.erl`: places detached RO-Crate into graph-sync flows (integration with provider sync).
 
-These notes highlight where the IM4O-related functionality lives: parsers/codec build the IMO, converters produce JSON-LD and RO-Crate, persistence lives in `od_handle`, and the page/handler files expose the HTML entry point and machine-readable endpoints.
+These notes highlight where the IM4O-related functionality lives: parsers/codec build the IMO, converters produce JSON-LD and RO-Crate, persistence lives in `od_handle`, and `page_public_share` file exposes the HTML entry point and machine-readable endpoints.
 
 *oz-worker* is a component of [Onedata](http://onedata.org) distributed data management platform, which serves as a worker process of [Onezone](https://github.com/onedata/onezone) service. Onezone service requires at least one *oz-worker* instance.  Adding more *oz-worker* nodes scales the cluster allowing for processing more requests in parallel. *oz-worker* instances are coordinated by [cluster-manager](https://github.com/onedata/cluster-manager) process, which should be deployed at least in one instance per entire cluster. Adding *cluster-manager* nodes increases fault tolerance of the Onezone service.
 
