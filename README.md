@@ -1,29 +1,48 @@
 # oz-worker 
  
-Note for master's thesis: this repository (branch adbista-branch) contains a prototype of the Integration Model for Onedata (IM4O) focused on machine-actionable dataset publication. Relevant implemented elements include the Intermediate Metadata Object (IMO) representation, generation of JSON-LD manifests, lightweight RO-Crate, IMO entry point. See the implementation files in the `src/` and `include/` directories for concrete mappings.
+Note for master's thesis: this branch (`adbista-branch`) contains selected
+oz-worker changes related to the Integration Model for Onedata (IM4O). It does
+not implement the whole conceptual model described in the thesis. The scope in
+this repository is the Onezone side of machine-actionable public share
+publication: a stable public share landing page, Signposting discovery links,
+metadata normalization through an Intermediate Metadata Object (IMO), generated
+JSON-LD metadata, a lightweight RO-Crate representation, and Onezone
+redirect URLs for resource-level representations served by Oneproviders.
 
-Developer notes (key files changed in this branch):
+Mapping to the implemented prototype:
 
-- `src/http/gui/page_handlers/page_public_share.erl`: handles the public share landing page and builds the signposting `Link` header; central IM4O entry point for HTML responses.
-- `src/http/gui/page_handlers/page_share_manifest_jsonld.erl`: endpoint serving the embedded and detached JSON-LD manifest for a share.
-- `src/http/gui/page_handlers/page_share_ro_crate.erl`: endpoint serving the detached RO-Crate (`ro-crate-metadata.json`) export.
-- `src/http/gui/page_handlers/page_share_metadata.erl`: generic metadata endpoints for shares (auxiliary representations).
-- `src/http/gui/share_landing_page.erl`: HTML landing page template and injection of signposting/manifest snippets.
-- `src/http/helpers/handle_signposting.erl`: helpers for building signposting URLs and Link header values.
-- `src/http/helpers/share_handle_metadata.erl`: helper utilities for assembling resource-level metadata.
-- `src/http/rest/shared_data_redirector.erl`: redirector for serving resource-level representations from Oneproviders (supports pagination/redirect flow).
-- `src/http/rest/private_data_redirector.erl`: similar redirector logic for private resource routes.
-- `include/metadata/imo.hrl`: definition of the `#imo_record{}` structure (IMO) used as the internal normalized metadata representation.
-- `include/datastore/oz_datastore_models.hrl`: datastore fields for cached `manifest_jsonld`, `detached_ro_crate`, and serialized `imo` (persistence layer).
-- `src/datastore/models/od_handle.erl`: persistence and retrieval of handle-related metadata including cached IMO/RO-Crate artifacts.
-- `src/logic/handles/imo_parser.erl`, `src/logic/handles/imo_parser_helpers.erl`, `src/logic/handles/imo_record_codec.erl`: IMO parsers and codec — parse input schemas (DC/DataCite/EDM/OpenAIRE) into the `IMO` record.
-- `src/logic/handles/imo_datacite_parser.erl`, `src/logic/handles/imo_dc_parser.erl`, `src/logic/handles/imo_edm_parser.erl`, `src/logic/handles/imo_openaire_parser.erl`: schema-specific parsers used by the IMO pipeline.
-- `src/logic/handles/imo_to_manifest_jsonld.erl`: converter that transforms `IMO` into Schema.org / JSON-LD manifest.
-- `src/logic/handles/imo_to_detached_ro_crate.erl`: converter that assembles lightweight detached RO-Crate from `IMO` plus resource-level metadata.
-- `src/logic/handles/handle_metadata_cache.erl`: cache layer that serves precomputed `manifest_jsonld` and `detached_ro_crate` to avoid rebuilding on each request.
-- `src/logic/handle_logic_plugin.erl`: integration points where IMO pipeline is invoked within handle/share logic.
+- `src/http/gui/page_handlers/page_public_share.erl`: keeps `/share/:share_id`
+  as an HTTP 200 landing page for automated clients, adds a `Link:
+  rel="linkset"` header, embeds JSON-LD when available, supports `Accept:
+  application/ld+json`, and redirects browsers to the GUI share view.
+- `src/http/gui/share_landing_page.erl`: injects the linkset tags JSON-LD script, and GUI redirect into the deployed GUI `index.html`.
+- `src/http/gui/page_handlers/page_share_manifest_jsonld.erl`,
+  `src/http/gui/page_handlers/page_share_ro_crate.erl`, and
+  `src/http/gui/page_handlers/page_share_metadata.erl`: expose the generated
+  JSON-LD manifest, detached `ro-crate-metadata.json`, and original XML metadata
+  for a handle.
+- `src/http/helpers/handle_signposting.erl`: builds canonical Onezone URLs for
+  the linkset, content manifest, and root shared resource.
+- `src/http/rest/shared_data_redirector.erl`: redirects public shared-data
+  requests, including representation subpaths and pagination query strings, to
+  an available Oneprovider. `src/http/rest/private_data_redirector.erl` contains
+  analogous routing logic for private data routes.
+- `include/metadata/imo.hrl`, `src/logic/handles/imo_parser*.erl`, and the
+  schema-specific parsers in `src/logic/handles/imo_*_parser.erl`: define the
+  normalized IMO record and map supported handle metadata schemas into it.
+- `src/logic/handles/imo_to_manifest_jsonld.erl` and
+  `src/logic/handles/imo_to_detached_ro_crate.erl`: convert the IMO into a
+  Schema.org-oriented JSON-LD manifest and a lightweight root-level RO-Crate.
+- `src/logic/handles/handle_metadata_cache.erl`,
+  `src/datastore/models/od_handle.erl`, and
+  `include/datastore/oz_datastore_models.hrl`: store generated outputs,
+  converter versions, and the serialized IMO. `src/logic/handle_logic_plugin.erl`
+  triggers regeneration after handle metadata creation or update.
 
-These notes highlight where the IM4O-related functionality lives: parsers/codec build the IMO, converters produce JSON-LD and RO-Crate, persistence lives in `od_handle`, and `page_public_share` file exposes the HTML entry point and machine-readable endpoints.
+The broader thesis model also discusses RO-Crate input materialization, full
+resource-level generation in Oneproviders, and versioning of published shares.
+Those parts should be treated as conceptual or outside this oz-worker repository
+unless they are mapped to the files listed above.
 
 *oz-worker* is a component of [Onedata](http://onedata.org) distributed data management platform, which serves as a worker process of [Onezone](https://github.com/onedata/onezone) service. Onezone service requires at least one *oz-worker* instance.  Adding more *oz-worker* nodes scales the cluster allowing for processing more requests in parallel. *oz-worker* instances are coordinated by [cluster-manager](https://github.com/onedata/cluster-manager) process, which should be deployed at least in one instance per entire cluster. Adding *cluster-manager* nodes increases fault tolerance of the Onezone service.
 
